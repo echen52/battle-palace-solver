@@ -76,9 +76,7 @@ for (const file of TEAMS) {
       lines.forEach((l, i) => {
         if (!/^\((.+?): [+-]\d+ HP net/.test(l)) return;
         const cause = (x) => /Leftovers!$|was hurt by|is buffeted|sapped by Leech Seed|afflicted by the curse/.test(x ?? "");
-        if (!(cause(lines[i - 1]) && cause(lines[i - 2]))) { netBad++; if (netBad <= 3) console.log(`  net line without two causes:
-    ${lines.join("
-    ")}`); }
+        if (!(cause(lines[i - 1]) && cause(lines[i - 2]))) { netBad++; if (netBad <= 3) console.log(`  net line without two causes:\n    ${lines.join("\n    ")}`); }
       });
       for (const l of lines) {
         if (/⟦|^\(|: (uses|loafs|is |hits|can't|flinches|must)/.test(l) && !/^\((.+?) (lost|restored) \d+ HP|^\((.+?): [+-]\d+ HP net/.test(l)) { raw++; rawSeen.add(l.replace(/\d+/g, "N")); }
