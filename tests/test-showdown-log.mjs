@@ -31,7 +31,7 @@ const draw = makeDraw(11);
 const pts = (pct, mon) => Math.round((Math.max(0, pct) * mon.stats.hp) / 100);
 const hpOf = (s, side, i) => (side === "y" ? (s.youActive === i ? s.yourHpPct : s.youBench[i]?.hpPct) : (s.oppActive === i ? s.oppHpPct : s.oppBench?.[i]?.hpPct ?? 100));
 
-let turns = 0, raw = 0, sumBad = 0, faintBad = 0, shown = 0;
+let turns = 0, raw = 0, sumBad = 0, faintBad = 0, shown = 0, netBad = 0;
 const rawSeen = new Set();
 for (const file of TEAMS) {
   const team = buildTeam(fs.readFileSync(file, "utf8"));
@@ -72,6 +72,14 @@ for (const file of TEAMS) {
           if (told !== (fell ? 1 : 0)) { faintBad++; if (faintBad <= 5) console.log(`  faint: ${name} fell ${fell} told ${told} | ${stripMarks(r.label)}`); }
         });
       }
+      // a net end-of-turn line only follows two or more named causes
+      lines.forEach((l, i) => {
+        if (!/^\((.+?): [+-]\d+ HP net/.test(l)) return;
+        const cause = (x) => /Leftovers!$|was hurt by|is buffeted|sapped by Leech Seed|afflicted by the curse/.test(x ?? "");
+        if (!(cause(lines[i - 1]) && cause(lines[i - 2]))) { netBad++; if (netBad <= 3) console.log(`  net line without two causes:
+    ${lines.join("
+    ")}`); }
+      });
       for (const l of lines) {
         if (/⟦|^\(|: (uses|loafs|is |hits|can't|flinches|must)/.test(l) && !/^\((.+?) (lost|restored) \d+ HP|^\((.+?): [+-]\d+ HP net/.test(l)) { raw++; rawSeen.add(l.replace(/\d+/g, "N")); }
       }
@@ -89,6 +97,7 @@ console.log(`  ${turns} turns, ${shown} lines`);
 ok(turns > 1000, `enough turns played (${turns})`);
 ok(sumBad === 0, `printed HP changes add up to the real ones (${sumBad} mismatches)`);
 ok(faintBad === 0, `each faint told exactly once (${faintBad} mismatches)`);
+ok(netBad === 0, `net HP lines only after two or more causes (${netBad})`);
 ok(raw === 0, `no raw engine text left (${raw}: ${[...rawSeen].slice(0, 8).join(" | ")})`);
 
 // labels off: no snapshots, same outcomes
