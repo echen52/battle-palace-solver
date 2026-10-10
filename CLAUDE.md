@@ -539,6 +539,17 @@ has no level mode). Seed 1, battles 50-99: 7 of 50 parties differ from level
 Tests in test-sim-draw / test-next-in; 6/6 mutations caught; spec.level
 reaching the solver checked by a DUMP_LOW replay of battle 57.
 
+READABLE LOG (user, 2026-10-09; b826f55): streak.mjs --trace now writes each
+turn the Pokemon Showdown way (sim/showdown-log.mjs): rule line, "Turn N" +
+position, "Solver:" + levers, the turn's messages (moves, effectiveness,
+crits, misses, HP lost/restored in points and %, status, stages, Sub, faints,
+switches, Roar, end of turn with causes), then now/bench. Old one-line view:
+<trace>.raw. Source: engine labels (trace only) carry a snapshot after each
+action (logic.js traceMark); labels off unchanged. Palace loaf text from
+battle_message.c:1382. Not shown: Quick Claw activations, Protect / Destiny
+Bond / Perish results beyond "used X!". test-showdown-log 8 (240 random
+battles: HP sums, faints, no raw text, labels change nothing); 6/6 mutations.
+
 ## Side finding
 
 The live Palace Predictor (echen52.github.io/battle-palace-predictor) runs the
