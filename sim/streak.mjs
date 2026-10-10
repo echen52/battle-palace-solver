@@ -31,6 +31,7 @@ import { runSolve } from "../engine/solve-core.js";
 import { makeDraw, seedOf, challengeOf, stageOf, isSpenser, FIRST_LATE } from "./draw.mjs";
 import { genderOf, withGender } from "./gender.mjs";
 import { trainerName, trainerLabel } from "./trainer-name.mjs";
+import { makeLog, stripMarks } from "./showdown-log.mjs";
 import { chooseLever, tiedWithBest, tieBreak, firstTurnStats, trade } from "./policy.mjs";
 
 const args = Object.fromEntries(process.argv.slice(2).reduce((a, x, i, all) => (x.startsWith("--") ? [...a, [x.slice(2), all[i + 1]]] : a), []));
@@ -59,6 +60,10 @@ const LEVEL_MODE = args.level ?? "50";
 if (LEVEL_MODE !== "50" && LEVEL_MODE !== "open") throw new Error(`--level must be 50 or open (got ${LEVEL_MODE})`);
 const OPEN = LEVEL_MODE === "open";
 const trace = (line) => { if (TRACE) fs.appendFileSync(TRACE, line + "\n"); };
+// The trace is the readable log (each turn as Pokemon Showdown tells it,
+// sim/showdown-log.mjs); <trace>.raw keeps the one-line-per-turn engine view.
+const traceRaw = (line) => { if (TRACE) fs.appendFileSync(TRACE + ".raw", line + "\n"); };
+const RULE = "─".repeat(44);
 if (!TEAM_FILE || !OUT) throw new Error("usage: --team <file> --out <jsonl> [--battles N --seed S --budget ms --from i --workers w]");
 
 const team = buildTeam(fs.readFileSync(TEAM_FILE, "utf8"));
@@ -196,8 +201,11 @@ async function playBattle(i) {
     return `bench: yours ${bench(B.team, st.youBench)} | theirs ${bench(B.oppTeam, st.oppBench)}${bits.length ? ` | ${bits.join("; ")}` : ""}`;
   };
   const setLine = (m) => `${m.species} (${m.genderDist.length === 1 ? m.genderDist[0].gender : "?"}) @ ${m.item} | ${m.ability} | ${m.nature} | HP ${m.stats.hp} Atk ${m.stats.atk} Def ${m.stats.def} SpA ${m.stats.spa} SpD ${m.stats.spd} Spe ${m.stats.spe} | ${m.moves.join(" / ")}`;
-  trace(`\n=== battle ${n}: trainer ${trainerLabel(d.trainer)} (${d.keys.join(" / ")}; ${d.abilities.join(" / ")}; IVs ${d.iv}) ===`);
-  if (TRACE) { for (const m of B.oppTeam) trace(`  theirs: ${setLine(m)}`); for (const m of B.team) trace(`  yours:  ${setLine(m)}`); }
+  const head = [`\n=== battle ${n}: trainer ${trainerLabel(d.trainer)} (${d.keys.join(" / ")}; ${d.abilities.join(" / ")}; IVs ${d.iv}) ===`,
+    ...B.oppTeam.map((m) => `  theirs: ${setLine(m)}`), ...B.team.map((m) => `  yours:  ${setLine(m)}`)].join("\n");
+  trace(head); traceRaw(head);
+  const LOG = TRACE ? makeLog(B, trainerName(d.trainer)) : null;
+  if (TRACE) trace(`\n${LOG.start(s).join("\n")}`);
   for (; turn < TURN_CAP && !result; turn++) {
     let action = "stay", levers = null, stopBy = null;
     const before = where(s);
@@ -208,10 +216,16 @@ async function playBattle(i) {
       decisions++;
       if (action !== "stay") switches++;
     }
+    const s0 = s;
     const r = pick(Bt.battleTurn(B, s, action));
     s = r.state; note();
-    trace(`turn ${turn + 1}: ${before} -> ${name(action)}${levers ? `  [${levers.map(([a, v, m]) => `${name(a)} ${v.toFixed(3)}${m ? `±${m.toFixed(3)}` : ""}`).join(", ")}; ${stopBy}]` : ""}`
-      + `\n    you: ${r.chose?.you ?? "-"} | they: ${r.chose?.opp ?? "-"}${r.label && r.label.trim() !== ";" ? `  (${r.label.trim()})` : ""}\n    now ${where(s)}\n    ${field(s)}`);
+    const leverText = levers ? `  [${levers.map(([a, v, m]) => `${name(a)} ${v.toFixed(3)}${m ? `±${m.toFixed(3)}` : ""}`).join(", ")}; ${stopBy}]` : "";
+    const raw = stripMarks(r.label).trim();
+    traceRaw(`turn ${turn + 1}: ${before} -> ${name(action)}${leverText}`
+      + `\n    you: ${r.chose?.you ?? "-"} | they: ${r.chose?.opp ?? "-"}${raw && raw !== ";" ? `  (${raw})` : ""}\n    now ${where(s)}\n    ${field(s)}`);
+    // the readable log: the solver's line, the turn as Showdown tells it, where it ended
+    let shown = TRACE ? `\n\n${RULE}\nTurn ${turn + 1}    ${before}\nSolver: ${name(action)}${leverText || " (no switch available)"}\n\n`
+      + LOG.turn(s0, s, r.label, r.chose).map((b) => b.join("\n")).join("\n\n") : "";
     if (r.outcome === "replace") {
       const cands = T.aliveBench(s);
       let j = cands[0], replVals = null;
@@ -248,13 +262,17 @@ async function playBattle(i) {
         }
         decisions++;
       }
+      const sF = s;
       s = Bt.replaceYours(B, s, j); note();
-      trace(`    fainted -> send in ${B.team[j].species}${replVals ? ` [${replVals.join(" | ")}]` : ""}; now ${where(s)}\n    ${field(s)}`);
+      traceRaw(`    fainted -> send in ${B.team[j].species}${replVals ? ` [${replVals.join(" | ")}]` : ""}; now ${where(s)}\n    ${field(s)}`);
+      if (TRACE) shown += `\n\nSolver send-in: ${B.team[j].species}${replVals ? `  [${replVals.join(" | ")}]` : " (the only one left)"}\n` + LOG.replacement(sF, s).join("\n");
     } else if (r.outcome) {
       result = r.outcome;
     }
+    if (TRACE) trace(`${shown}\n\n  now ${where(s)}\n  ${field(s)}`);
   }
-  trace(`result: ${result ?? "turnCap"}`);
+  traceRaw(`result: ${result ?? "turnCap"}`);
+  trace(`\n\nresult: ${result ?? "turnCap"}`);
   return { i, n, trainer: d.trainer, trainerName: trainerName(d.trainer), keys: d.keys, abilities: d.abilities, iv: d.iv, ...(OPEN ? { level: OPP_LEVEL } : {}), result: result ?? "turnCap", turns: turn,
     decisions, switches, youLeft: result === "win" ? 1 + T.aliveBench(s).length : 0, ms: Date.now() - t0 };
 }

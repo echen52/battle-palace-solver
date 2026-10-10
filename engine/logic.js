@@ -11108,6 +11108,7 @@ function resolveTurnWithOrder(ctx, state, yourMove, oppMove, order, loaf = null)
     if (bidePre1) bideAccumulate(ctx, s, bidePre1);
     const firstLabel = ctx.noLabels ? "" : firstLoaf ? describeLoaf(order[0], fo)
       : describeAction(order[0], firstMove, fo.hit, fo.selfHit, fo.statusPrevented, fo.attractPrevented, fo.hitCount ?? null, fo.calledMove ?? null, fo.cancelReason ?? null).replace("is fully paralyzed/frozen", preventedBy(state, order[0])) + critLabel(fo.crit);
+    const firstMark = ctx.noLabels ? "" : traceMark(s);
 
     const firstActorHp = order[0] === "you" ? s.yourHpPct : s.oppHpPct;
     const secondActorHp = order[0] === "you" ? s.oppHpPct : s.yourHpPct;
@@ -11115,12 +11116,12 @@ function resolveTurnWithOrder(ctx, state, yourMove, oppMove, order, loaf = null)
       if (ARENA_COMPAT.eotAfterKO) {
         snapHp(ctx, s);
         advanceTurn(s);
-        results.push({ p: fo.p, state: s, label: `${firstLabel} (opp never acts — KO)` });
+        results.push({ p: fo.p, state: s, label: `${firstLabel}${firstMark} (opp never acts — KO)` });
       } else {
         // PALACE FORK: the knocked-out side never acts; the turn still ends.
         snapHp(ctx, s);
         const ctxK = resolutionChanged(state, s) ? reResolve(ctx, s) : ctx;
-        endOfTurnTail(ctx, ctxK, s, fo.p, `${firstLabel} (${order[1]} never acts — KO)`, results);
+        endOfTurnTail(ctx, ctxK, s, fo.p, `${firstLabel}${firstMark} (${order[1]} never acts — KO)`, results);
       }
       continue;
     }
@@ -11132,17 +11133,17 @@ function resolveTurnWithOrder(ctx, state, yourMove, oppMove, order, loaf = null)
       snapHp(ctx, s);
       for (const d of ctx.onBatonPassOpp(s)) {
         const ctxN = effectiveCtx({ ...ctx, opp: d.opp, raw: undefined }, d.state);
-        secondAction(ctxN, d.state, d.state, fo.p * d.p, `${firstLabel} (Baton Pass)`);
+        secondAction(ctxN, d.state, d.state, fo.p * d.p, `${firstLabel}${firstMark} (Baton Pass)`);
       }
       continue;
     }
     // PALACE FORK: a battler forced off the field this action takes no further
     // part in the turn -- see continueAfterDrag.
     if (s.youDraggedOut || s.oppDraggedOut) {
-      continueAfterDrag(ctx, state, s, fo.p, firstLabel, results);
+      continueAfterDrag(ctx, state, s, fo.p, firstLabel + firstMark, results);
       continue;
     }
-    secondAction(ctx, state, s, fo.p, firstLabel);
+    secondAction(ctx, state, s, fo.p, firstLabel + firstMark);
   }
   return results;
 
@@ -11185,8 +11186,9 @@ function resolveTurnWithOrder(ctx, state, yourMove, oppMove, order, loaf = null)
       if (!secondLoaf) clearOwnDestinyBond(s2, order[1]);
       if (!secondLoaf) applyMove(ctx2, s2, applyAs, secondMove, so.hit, so.selfHit, so.secondaryTriggered, so.statusPrevented, so.thawed, so.endureTriggered, so.sleepRemaining ?? null, so.sleepDuration ?? null, so.protectTriggered ?? false, so.blockedByProtect ?? false, so.attractPrevented ?? false, so.attractGenderCompatible ?? null, so.hitCount ?? null, so.focusBanded ?? false, so.disableTimer ?? null, so.calledMove ?? null, so.variablePower ?? null, so.cancelReason ?? null, so.lockTurns ?? null, so.contactProc ?? null, so.contactSleep ?? null, so.crit ?? 0, so.roll ?? null, so.draw ?? null);
       if (bidePre2) bideAccumulate(ctx2, s2, bidePre2);
-      const secondLabel = ctx.noLabels ? "" : secondLoaf ? describeLoaf(order[1], so)
-        : (bounced ? "bounced: " : "") + describeAction(order[1], secondMove, so.hit, so.selfHit, so.statusPrevented, so.attractPrevented, so.hitCount ?? null, so.calledMove ?? null, so.cancelReason ?? null).replace("is fully paralyzed/frozen", preventedBy(state, order[1])) + critLabel(so.crit);
+      const secondLabel = ctx.noLabels ? "" : (secondLoaf ? describeLoaf(order[1], so)
+        : (bounced ? "bounced: " : "") + describeAction(order[1], secondMove, so.hit, so.selfHit, so.statusPrevented, so.attractPrevented, so.hitCount ?? null, so.calledMove ?? null, so.cancelReason ?? null).replace("is fully paralyzed/frozen", preventedBy(state, order[1])) + critLabel(so.crit))
+        + traceMark(s2);
       if (s2.youDraggedOut || s2.oppDraggedOut) {
         continueAfterDrag(ctx, s, s2, pFirst * so.p, `${firstLabel}; ${secondLabel}`, results);
         continue;
@@ -11230,6 +11232,19 @@ function continueAfterDrag(ctx, sBefore, s, pBase, label, results) {
   }
   const ctxE = resolutionChanged(sBefore, s) ? reResolve(ctx, s) : ctx;
   endOfTurnTail(ctx, ctxE, s, pBase, `${label} (opponent leaves the field)`, results);
+}
+
+// For --trace only (labels on): both mons' HP, stages, status and volatile
+// flags right after an action, in the label as ⟦json⟧, so the readable log
+// (sim/showdown-log.mjs) can say what each action did. Labels never change an
+// outcome (tests/test-policy.mjs), so neither does this.
+function traceMark(s) {
+  const side = (y) => ({
+    hp: y ? s.yourHpPct : s.oppHpPct, st: y ? s.youStages : s.oppStages, status: y ? s.youStatus : s.oppStatus,
+    sub: y ? s.youSubstituteHP : s.oppSubstituteHP, conf: y ? s.youConfused : s.oppConfused, att: y ? s.youAttracted : s.oppAttracted,
+    seed: y ? s.youSeeded : s.oppSeeded, curse: y ? s.youCursed : s.oppCursed,
+  });
+  return ` ⟦${JSON.stringify({ y: side(true), o: side(false), w: s.weatherType ?? null })}⟧`;
 }
 
 // The end of a turn, shared by every path through resolveTurnWithOrder.
