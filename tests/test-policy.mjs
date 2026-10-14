@@ -7,7 +7,7 @@ import path from "node:path";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const U = (f) => pathToFileURL(path.join(here, "..", f)).href;
-const { chooseLever } = await import(U("sim/policy.mjs"));
+const { chooseLever, chooseLeverOld } = await import(U("sim/policy.mjs"));
 const G = await import(U("sim/gender.mjs"));
 const L = await import(U("engine/logic.js"));
 const T = await import(U("engine/team.js"));
@@ -42,6 +42,37 @@ const ok = (c, m) => { if (c) pass++; else { fail++; console.log("FAIL", m); } }
   // an unestimated margin (Infinity) never lets a switch through
   r = chooseLever([{ score: 0.2, margin: 0.01 }, { score: 0.9, margin: Infinity }], A.slice(0, 2));
   ok(r.index === 0 && r.held, "a switch with no margin yet is held");
+}
+
+// ── ties at the top (2026-10-14, battle 136 turns 16 and 20) ───────────────
+{
+  const A = ["stay", { switchTo: 1 }, { switchTo: 2 }];
+  // every rollout won: score 1 up to float rounding, margin 0
+  const up = 1 + 2 ** -52, down = 1 - 2 ** -53;
+  const t16 = [{ score: down, margin: 0, pKOFirst: 0.6 }, { score: up, margin: 0, pKOFirst: 0 }, { score: 1, margin: 0, pKOFirst: 0 }];
+  let r = chooseLever(t16, A);
+  ok(r.index === 0 && r.held, "turn 16: three levers at 1 up to rounding -> stay");
+  r = chooseLeverOld(t16, A);
+  ok(r.index === 1, "the old rule switched there (float noise)");
+  // a real gap above EPS still counts between exact levers
+  r = chooseLever([{ score: 0.5, margin: 0 }, { score: 0.5001, margin: 0 }], A.slice(0, 2));
+  ok(r.index === 1 && !r.tie, "a gap above EPS is still clearly better");
+  // rule a between switches tied at the top (stay clearly behind)
+  r = chooseLever([{ score: 0.9, margin: 0.01 }, { score: 1, margin: 0, pKOFirst: 0.1 }, { score: up, margin: 0, pKOFirst: 0.3 }], A);
+  ok(r.index === 2 && !r.held, "tied switches: the higher first-turn KO chance");
+  r = chooseLever([{ score: 0.9, margin: 0.01 }, { score: up, margin: 0, pKOFirst: 0.3 }, { score: 1, margin: 0, pKOFirst: 0.28 }], A);
+  ok(r.index === 1 && !r.tie, "inside BAND: the top lever");
+  r = chooseLever([{ score: 0.9, margin: 0.01 }, { score: up, margin: 0, pKOFirst: 0 }, { score: 1, margin: 0, pKOFirst: 0.3 }], A);
+  ok(r.index === 2 && r.tie, "rule a overrides the top when outside BAND");
+  // stay tied on top but a switch has the KO chance (stay bias off) -> the switch
+  r = chooseLever([{ score: 1, margin: 0, pKOFirst: 0 }, { score: 1, margin: 0, pKOFirst: 0.5 }], A.slice(0, 2), { stayBias: false });
+  ok(r.index === 1 && r.tie, "stay bias off: rule a still decides the tie");
+  // tieKO off: the top lever after the EPS check
+  r = chooseLever([{ score: 0.9, margin: 0.01 }, { score: 1, margin: 0, pKOFirst: 0 }, { score: up, margin: 0, pKOFirst: 0.3 }], A, { tieKO: false });
+  ok(r.index === 2, "tieKO off: the top");
+  // levers with no pKOFirst (the page before a solve): treated as 0
+  r = chooseLever([{ score: 0.5, margin: 0 }, { score: 0.5, margin: 0 }], A.slice(0, 2));
+  ok(r.index === 0, "no pKOFirst: stay on an exact tie");
 }
 
 // ── genders: thresholds from species_info.h, drawn once per battle ─────────

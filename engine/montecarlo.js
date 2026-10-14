@@ -90,6 +90,7 @@ export function estimate(root, t) {
     score: root.score + open * mean,
     margin: open === 0 ? 0 : t.n > 1 ? (1.96 * open * sd) / Math.sqrt(t.n) : Infinity,
     pKO: root.pKO + open * prop("ko"), pKOMargin: pm(prop("ko")),
+    pKOFirst: root.pKO, // the exact first turn's KO chance (policy.js chooseLever's tie rule)
     pOppLeft: root.pOppLeft + open * prop("left"),
     pLose: root.pLose + open * prop("lose"),
     pCapped: open * prop("capped"),

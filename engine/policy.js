@@ -30,15 +30,43 @@
 
 import * as T from "./team.js";
 
-// levers: [{ score, margin }] in the order of actions; returns
-// { index, top, held } -- held: the top lever was a switch overruled by stay.
-export function chooseLever(levers, actions, { stayBias = true } = {}) {
+// levers: [{ score, margin, pKOFirst }] in the order of actions; returns
+// { index, top, held, tie } -- held: the top lever was a switch overruled by
+// stay; tie: rule a decided between levers tied at the top.
+//
+// Ties at the top (user, 2026-10-14, battle 136 turns 16 and 20): when every
+// rollout of a lever wins, its margin is 0 and its score is 1 only up to float
+// rounding (root.score + open x 1), so 1.0000000000000002 vs 0.9999999999999998
+// counted as "clearly better" and switched Metagross out one hit from the KO.
+// (1) EPS: scores within EPS are equal -- "clearly better" must beat stay by
+// more than EPS too. (2) Levers tied with the top (within EPS) are decided by
+// rule a above: the exact first turn's KO chance (pKOFirst), BAND wide; stay
+// wins inside the band, then the top lever. tieKO false: no rule a.
+export const EPS = 1e-9;
+// The rule before 2026-10-14, for side-by-side runs (sim/streak.mjs --tie off).
+export function chooseLeverOld(levers, actions, { stayBias = true } = {}) {
   const top = levers.reduce((bi, l, i) => (l.score > levers[bi].score ? i : bi), 0);
   const stayI = actions.indexOf("stay");
-  if (!stayBias || stayI < 0 || top === stayI) return { index: top, top, held: false };
+  if (!stayBias || stayI < 0 || top === stayI) return { index: top, top, held: false, tie: false };
   const b = levers[top], st = levers[stayI];
   const clearly = b.score - (b.margin ?? 0) > st.score + (st.margin ?? 0);
-  return clearly ? { index: top, top, held: false } : { index: stayI, top, held: true };
+  return clearly ? { index: top, top, held: false, tie: false } : { index: stayI, top, held: true, tie: false };
+}
+export function chooseLever(levers, actions, { stayBias = true, tieKO = true } = {}) {
+  const top = levers.reduce((bi, l, i) => (l.score > levers[bi].score ? i : bi), 0);
+  const stayI = actions.indexOf("stay");
+  if (stayBias && stayI >= 0 && top !== stayI) {
+    const b = levers[top], st = levers[stayI];
+    const clearly = b.score - (b.margin ?? 0) > st.score + (st.margin ?? 0) + EPS;
+    if (!clearly) return { index: stayI, top, held: true, tie: false };
+  }
+  const tied = levers.map((l, i) => i).filter((i) => levers[i].score >= levers[top].score - EPS);
+  if (!tieKO || tied.length < 2) return { index: top, top, held: false, tie: false };
+  const ko = (i) => levers[i].pKOFirst ?? 0;
+  const best = Math.max(...tied.map(ko));
+  const pool = tied.filter((i) => ko(i) >= best - BAND);
+  const index = pool.includes(stayI) ? stayI : pool.includes(top) ? top : pool[0];
+  return { index, top, held: index === stayI && top !== stayI, tie: index !== top };
 }
 
 export const BAND = 0.05, W_LOST = 1.5, W_LOW = 0.2;

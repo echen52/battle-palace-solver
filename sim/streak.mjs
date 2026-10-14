@@ -32,7 +32,7 @@ import { makeDraw, seedOf, challengeOf, stageOf, isSpenser, FIRST_LATE } from ".
 import { genderOf, withGender } from "./gender.mjs";
 import { trainerName, trainerLabel } from "./trainer-name.mjs";
 import { makeLog, stripMarks } from "./showdown-log.mjs";
-import { chooseLever, tiedWithBest, tieBreak, firstTurnStats, trade } from "./policy.mjs";
+import { chooseLever, chooseLeverOld, tiedWithBest, tieBreak, firstTurnStats, trade } from "./policy.mjs";
 
 const args = Object.fromEntries(process.argv.slice(2).reduce((a, x, i, all) => (x.startsWith("--") ? [...a, [x.slice(2), all[i + 1]]] : a), []));
 const TEAM_FILE = args.team, OUT = args.out;
@@ -41,6 +41,9 @@ const BUDGET = Number(args.budget ?? 3000), WORKERS = Number(args.workers ?? Mat
 const TURN_CAP = 400;
 // --stay-bias off: the old rule (highest average score, ties included)
 const STAY_BIAS = args["stay-bias"] !== "off";
+// --tie off: the old rule at a tie (no EPS, no first-turn KO rule; engine/
+// policy.js chooseLever, user 2026-10-14)
+const TIE_RULE = args.tie !== "off";
 // --last-mon off: the old score on the opponent's last mon too (engine/score.js
 // lastMonWin: there a win scores 1 -- the party is healed after the battle)
 const WEIGHTS = args["last-mon"] === "off" ? { lastMonWin: false } : undefined;
@@ -126,10 +129,10 @@ async function solve(B, s, spec, seed, { budget = BUDGET, fresh = false } = {}) 
   // (user, 2026-10-08) -- the best-scoring switch; staying is not an option
   // (engine/solve.js perishSwitch has the same rule for the rollouts)
   const perish = s.youPerishCount === 0 && L.vf(s, "youPerishSonged") && actions.length > 1;
-  const { index: best, held } = perish
+  const { index: best, held, tie } = perish
     ? { index: actions.reduce((bi, a, i) => (a !== "stay" && (actions[bi] === "stay" || r.levers[i].score > r.levers[bi].score) ? i : bi), 0), held: false }
-    : chooseLever(r.levers, actions, { stayBias: STAY_BIAS });
-  const out = { action: actions[best], value: r.levers[best].score, margin: r.levers[best].margin ?? 0, levers: r.levers.map((l, i) => [actions[i], l.score, l.margin]), stoppedBy: r.stoppedBy, held, perish };
+    : TIE_RULE ? chooseLever(r.levers, actions, { stayBias: STAY_BIAS }) : chooseLeverOld(r.levers, actions, { stayBias: STAY_BIAS });
+  const out = { action: actions[best], value: r.levers[best].score, margin: r.levers[best].margin ?? 0, levers: r.levers.map((l, i) => [actions[i], l.score, l.margin]), stoppedBy: r.stoppedBy, held, tie, perish };
   solveCache.set(key, out);
   return out;
 }
@@ -211,7 +214,7 @@ async function playBattle(i) {
     const before = where(s);
     if (T.aliveBench(s).length > 0) {
       const sv = await solve(B, s, specFor(d, n, s, seen), seedOf(SEED, "solve", n, turn));
-      action = sv.action; levers = sv.levers; stopBy = sv.stoppedBy + (sv.held ? "; switch not clearly better -> stay" : "") + (sv.perish ? "; perish count 0 -> must switch" : "");
+      action = sv.action; levers = sv.levers; stopBy = sv.stoppedBy + (sv.tie ? "; tied at the top -> first-turn KO chance" : sv.held ? "; switch not clearly better -> stay" : "") + (sv.perish ? "; perish count 0 -> must switch" : "");
       if (process.env.DUMP_LOW && sv.value < Number(process.env.DUMP_LOW)) fs.appendFileSync(TRACE + ".states", JSON.stringify({ n, turn: turn + 1, spec: specFor(d, n, s, seen), abilities: d.abilities, keys: d.keys, s }) + "\n");
       decisions++;
       if (action !== "stay") switches++;

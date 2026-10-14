@@ -5,7 +5,7 @@
 import * as Bt from "../engine/battle.js";
 import { turnStats } from "../engine/policy.js";
 
-export { chooseLever, BAND, W_LOST, W_LOW, trade, tiedWithBest, tieBreak } from "../engine/policy.js";
+export { chooseLever, chooseLeverOld, BAND, W_LOST, W_LOW, trade, tiedWithBest, tieBreak } from "../engine/policy.js";
 
 // The first turn after sending mon j in at position s (your mon fainted):
 // the chance the mon in front is KO'd before it acts, the expected damage
