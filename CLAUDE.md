@@ -550,6 +550,23 @@ battle_message.c:1382. Not shown: Quick Claw activations, Protect / Destiny
 Bond / Perish results beyond "used X!". test-showdown-log 8 (240 random
 battles: HP sums, faints, no raw text, labels change nothing); 6/6 mutations.
 
+TIE RULE (user, 2026-10-14): battle 136 (user-test-team, seed 1) lost
+after turn 16 switched Metagross (99/160) out vs a 103/202 Gyarados with
+stay / Latios / Swampert all "1.000" -- every rollout won, so each margin
+was 0 and the scores were 1 only up to float rounding (root.score + open x
+1): noise decided "clearly better". Gyarados got free Dragon Dances. Same
+mechanism as battle 56. engine/policy.js chooseLever now (1) treats scores
+within EPS 1e-9 as equal, (2) breaks levers tied at the top by the exact
+first turn's KO chance (pKOFirst = root.pKO, from montecarlo.js estimate),
+BAND wide, stay first. chooseLeverOld / streak --tie off = old. The page
+gets it too (ui-logic.js uses chooseLever). test-policy +9. Re-sims
+(results/tie-rule/, one run each): 136 new win (stayed turn 16, won turn
+17) / old win (switched again, won anyway); 56 new win / old LOSE (free
+switches at 1.000, Earthquake PP out, Struggle double KO). Rule (2) never
+fired -- (1) did the work. NOT done (user didn't pick): a switch at exact
+1.000 vs stay 0.99x still switches (136 turn 14; Wilson floor = branch
+lastmon-tiebreak).
+
 ## Side finding
 
 The live Palace Predictor (echen52.github.io/battle-palace-predictor) runs the
