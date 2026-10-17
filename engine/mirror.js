@@ -16,7 +16,7 @@ import { VF, TF_YOU_FLINCHED, TF_OPP_FLINCHED, TF_YOU_UNABLE, TF_OPP_UNABLE } fr
 
 // Fields with no side. Everything else must belong to a pair, or mirrorState
 // throws -- a new one-sided field cannot slip through silently.
-const SIDELESS = new Set(["turn", "weatherType", "weatherTurns", "turnFlags", "volFlags"]);
+const SIDELESS = new Set(["turn", "weatherType", "weatherTurns", "turnFlags", "volFlags", "eotPending"]);
 
 // you* <-> opp*, your* <-> opp*. The partner of an opp* key is whichever of
 // you* / your* the state actually has.
@@ -61,6 +61,7 @@ export function mirrorState(state) {
     out[p] = state[key];
   }
   out.turn = state.turn;
+  if ("eotPending" in state) out.eotPending = state.eotPending; // the turn's end, deferred past a replacement (logic.js)
   out.weatherType = state.weatherType;
   out.weatherTurns = state.weatherTurns;
   out.turnFlags = swapBits(state.turnFlags ?? 0, TF_PAIRS);

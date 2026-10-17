@@ -14,9 +14,9 @@
 // turn cap (default 400; PP runs out long before in practice) is scored where
 // it stands and counted in `capped`.
 
-import { teamTurn, replace } from "./team.js";
+import { teamTurn } from "./team.js";
 import { scoreState } from "./score.js";
-import { solveAction, chooseReplacement, rootActions, perishSwitch } from "./solve.js";
+import { solveAction, settleReplacements, rootActions, perishSwitch } from "./solve.js";
 
 // mulberry32: small, seedable, good enough for sampling.
 export function rng(seed) {
@@ -46,13 +46,19 @@ const pick = (items, u) => {
 // "stay" lever comes in as firstAction "stay" and gets the rule too.
 export function rollout(tctx, s, rand, { weights, replCache = null, turnCap = 400, firstAction = "stay" } = {}) {
   if (tctx.exactRoll) tctx = { ...tctx, exactRoll: false, rollSample: rand };
+  // Your fainted mon replaced (and the turn's pending end run): one drawn result.
+  // (a draw only when it branches, so a rollout from a fainted position and one
+  // from the replaced position use the same draws)
+  const replaced = (state) => { const d = settleReplacements(tctx, state, weights, replCache); return d.length === 1 ? d[0] : pick(d, rand()); };
+  const done = (r, turns) => ({ score: scoreState(tctx, r.state, r.outcome, weights).score, outcome: r.outcome, turns });
   // A deferred replacement (solveAction deferReplace): your mon is down, pick its successor first.
-  let st = s.yourHpPct <= 0 ? replace(tctx, s, chooseReplacement(tctx, s, weights, replCache)) : s;
+  let st = s;
+  if (s.yourHpPct <= 0) { const r = replaced(s); if (r.outcome) return done(r, 0); st = r.state; }
   for (let turn = 1; turn <= turnCap; turn++) {
     const act = turn === 1 && firstAction !== "stay" ? firstAction : (perishSwitch(tctx, st, weights, replCache) ?? "stay");
-    const r = pick(teamTurn(tctx, st, act), rand());
-    if (r.outcome === "replace") { st = replace(tctx, r.state, chooseReplacement(tctx, r.state, weights, replCache)); continue; }
-    if (r.outcome) return { score: scoreState(tctx, r.state, r.outcome, weights).score, outcome: r.outcome, turns: turn };
+    let r = pick(teamTurn(tctx, st, act), rand());
+    if (r.outcome === "replace") r = replaced(r.state);
+    if (r.outcome) return done(r, turn);
     st = r.state;
   }
   return { score: scoreState(tctx, st, null, weights).score, outcome: "capped", turns: turnCap };

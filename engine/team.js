@@ -107,6 +107,12 @@ export function engineCtx(tctx, s, { noLabels = !tctx.labels } = {}) {
     ...(tctx.exactRoll ? { exactRoll: true, ...(tctx.rollOutcomeCap ? { rollOutcomeCap: tctx.rollOutcomeCap } : {}) } : {}),
     ...(tctx.rollSample ? { rollSample: tctx.rollSample } : {}),
     reserves: { you: aliveBench(s).length, opp: tctx.oppReserves ?? 2 },
+    // A side that faints DURING the actions and has a replacement stops the turn
+    // before its end (logic.js endOfTurnTail): the replacement comes first.
+    // Yours whenever a teammate is healthy; the opponent's only where its team
+    // is known (engine/battle.js) -- the solver, facing one unknown-team mon,
+    // scores its KO as a win with your side's end of turn applied, as before.
+    deferEot: { you: aliveBench(s).length > 0, opp: !!tctx.oppSwitchHandled && (tctx.oppReserves ?? 0) > 0 },
     onDrag: (st) => dragIn(tctx, st),
     // The opponent's team, when modelled (engine/battle.js): its replacement
     // after Roar / Whirlwind comes in mid-turn too.
@@ -217,8 +223,11 @@ export function switchIn(tctx, old, j, { firstTurn, quirkRecord = "you", batonPa
   if (s.yourHpPct > 0) {
     // Truant: switch-in sets truantCounter = 1 (src/battle_script_commands.c:
     // 5258-5261) and the end of every turn toggles it (src/battle_util.c:2653-
-    // 2654). A mid-turn entry is toggled to 0 that same turn and acts next turn;
-    // a replacement after a faint comes in after the toggle and loafs first.
+    // 2654, every mon standing). A mid-turn entry is toggled to 0 that same turn
+    // and acts next turn -- so is a replacement for a mon KO'd DURING the actions,
+    // which comes in before the end of turn (logic.js endOfTurnTail); only a
+    // replacement for a mon KO'd BY the end of turn comes in after the toggle and
+    // loafs first.
     if (mon.ability === "Truant") L.setVf(s, "youTruantLoaf", true);
     // ABILITYEFFECT_ON_SWITCHIN: a weather ability (Sand Stream is the only one
     // a Frontier battle can hold) sets its permanent weather and records itself.
@@ -348,7 +357,31 @@ function switchTurn(tctx, s, j, ctx) {
   return out;
 }
 
-// A replacement after a faint, at the end of the turn: no attack on entry.
+// A replacement after a faint: no attack on entry. After a faint DURING the
+// actions the turn's end is still to come (s.eotPending, logic.js
+// endOfTurnTail): the newcomer enters, then the end of turn runs with it in --
+// unless the opponent's mon is down too and is replaced by the caller
+// (engine/battle.js), who finishes the turn after both. Returns
+// [{ p, state, outcome }] (teamTurn's outcomes: the end of turn can KO either
+// side, or put a newcomer at 0 to be replaced in turn).
+export function replaceDist(tctx, s, j, { finish = true } = {}) {
+  // a replacement before the turn's end is a mid-turn entry (isFirstTurn 2: its
+  // NEXT turn is its first); one after it comes in for the next turn (true)
+  const sIn = switchIn(tctx, s, j, { firstTurn: s.eotPending ? 2 : true });
+  if (!sIn.eotPending || !finish) return [{ p: 1, state: sIn, outcome: outcomeOf(sIn) }];
+  return finishPending(tctx, sIn);
+}
+// The pending end of turn, with the low-HP latch check that closes every turn
+// (as palaceTurn does after resolveTurn).
+export function finishPending(tctx, s) {
+  return L.finishTurn(engineCtx(tctx, s), s).map((r) => {
+    const st = r.state.yourHpPct > 0 && r.state.oppHpPct > 0 ? updateLowHpLatches(engineCtx(tctx, r.state), r.state) : r.state;
+    return { p: r.p, state: st, outcome: outcomeOf(st) };
+  });
+}
+// The single-state form, for a replacement whose result does not branch.
 export function replace(tctx, s, j) {
-  return switchIn(tctx, s, j, { firstTurn: true });
+  const d = replaceDist(tctx, s, j);
+  if (d.length !== 1) throw new Error(`replace: the end of turn after the replacement branches (${d.length}); use replaceDist`);
+  return d[0].state;
 }

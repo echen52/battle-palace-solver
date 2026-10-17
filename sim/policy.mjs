@@ -13,7 +13,11 @@ export { chooseLever, chooseLeverOld, BAND, W_LOST, W_LOW, trade, tiedWithBest, 
 // turn alive in the Palace low-HP row. Exact rolls, no sampling.
 export function firstTurnStats(B, s, j) {
   const B2 = { ...B, rollSample: null, exactRoll: true, labels: true };
-  const sIn = Bt.replaceYours(B2, s, j);
+  // the most likely result of sending j in (the pending end of turn included);
+  // one that already decides the battle has no first turn to measure
+  const top = Bt.replaceYoursDist(B2, s, j).reduce((a, x) => (x.p > a.p ? x : a));
+  if (top.outcome) return { j, pKO: top.outcome === "win" ? 1 : 0, dmg: 0, lost: top.outcome === "win" ? 0 : 1, pLow: 0, choice: /^Choice /.test(B.team[j].item ?? "") };
+  const sIn = top.state;
   const slot = sIn.oppActive;
   const oppHpAfter = (st) => (st.oppActive === slot ? st.oppHpPct : (st.oppBench[slot]?.hpPct ?? 0));
   return { j, ...turnStats(Bt.battleTurn(B2, sIn, "stay"), sIn, B.team[j], oppHpAfter) };

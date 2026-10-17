@@ -104,6 +104,14 @@ export function makeScreen({ teamText, seed }) {
       if (action !== "stay") switches++;
       const r = pick(Bt.battleTurn(B, s, action));
       s = r.state;
+      // your replacement(s) now: the pending end of turn after a mid-turn faint
+      // belongs to this turn (it can KO the opponent's mon, or the newcomer)
+      let next = r.outcome, sEnd = s;
+      while (next === "replace") {
+        const k = chooseReplacement(Bt.view(B, sEnd), sEnd);
+        const q = pick(Bt.replaceYoursDist(B, sEnd, k));
+        sEnd = q.state; next = q.outcome;
+      }
       log?.({ turn: turn + 1, action, chose: r.chose, label: r.label, before, after: s, outcome: r.outcome });
       // actor: the mon that took the turn's action (stay -> the one that was
       // out, even if a Roar then dragged it away; switch -> the newcomer, which
@@ -112,7 +120,7 @@ export function makeScreen({ teamText, seed }) {
       const outDown = s.yourHpPct <= 0, actorDown = actor === out ? outDown : false;
       // the opponent's mon fell: replaced already (settle), or still out when both
       // fell (its replacement waits for yours -- replaceYours), or the last one
-      const oppDown = r.outcome === "win" || (s.oppActive === oppSlot ? s.oppHpPct <= 0 : !!(s.oppBench[oppSlot] && s.oppBench[oppSlot].hpPct <= 0));
+      const oppDown = next === "win" || (sEnd.oppActive === oppSlot ? sEnd.oppHpPct <= 0 : !!(sEnd.oppBench[oppSlot] && sEnd.oppBench[oppSlot].hpPct <= 0));
       const db = action === "stay" && r.chose?.you === "Destiny Bond";
       if (db) me.dbUsed++;
       if (!outDown) c[out].maxBoost = Math.max(c[out].maxBoost, boostSum(s.youStages));
@@ -124,10 +132,10 @@ export function makeScreen({ teamText, seed }) {
         me.status.push({ slot: oppSlot, status: s.oppStatus });
       }
       if (outDown && before.youActive === out && before.youChoiceLock) c[out].faintedLocked++;
-      if (r.outcome === "replace") {
-        const k = chooseReplacement(Bt.view(B, s), s);
-        s = Bt.replaceYours(B, s, k);
-      } else if (r.outcome) result = r.outcome;
+      // your replacement(s): the pending end of turn after a mid-turn faint can
+      // KO the newcomer, so repeat while one is due (engine/battle.js)
+      s = sEnd;
+      if (next) result = next;
     }
     return { i, n, trainer: d.trainer, keys: d.keys, abilities: d.abilities, iv: d.iv, policy: policyName,
       result: result ?? "turnCap", turns: turn, switches, youLeft: result === "win" ? 1 + T.aliveBench(s).length : 0,

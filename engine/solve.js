@@ -16,7 +16,7 @@
 // search stops at its time budget and says so (complete: false) -- step 3's
 // Monte Carlo takes over there.
 
-import { teamTurn, replace, aliveBench, youCanSwitch } from "./team.js";
+import { teamTurn, replaceDist, aliveBench, youCanSwitch } from "./team.js";
 import { vf } from "./logic.js";
 import { scoreState } from "./score.js";
 
@@ -33,13 +33,32 @@ export function chooseReplacement(tctx, s, weights, cache = null) {
   if (tctx.exactRoll || tctx.rollSample) tctx = { ...tctx, exactRoll: false, rollSample: null };
   let best = -Infinity, bestJ = null;
   for (const j of aliveBench(s)) {
-    const sIn = replace(tctx, s, j);
+    // the newcomer in, then (after a mid-turn faint) the turn's pending end
     let v = 0;
-    for (const r of teamTurn(tctx, sIn, "stay")) v += r.p * scoreState(tctx, r.state, r.outcome, weights).score;
+    for (const d of replaceDist(tctx, s, j)) {
+      if (d.outcome) { v += d.p * scoreState(tctx, d.state, d.outcome, weights).score; continue; }
+      for (const r of teamTurn(tctx, d.state, "stay")) v += d.p * r.p * scoreState(tctx, r.state, r.outcome, weights).score;
+    }
     if (v > best + 1e-12) { best = v; bestJ = j; }
   }
   cache?.set(k, bestJ);
   return bestJ;
+}
+
+// Your fainted mon replaced by the rule above -- and again if the pending end
+// of turn KOs the newcomer -- until no replacement is due. Returns
+// [{ p, state, outcome }] with no "replace" left (outcome null: play on).
+export function settleReplacements(tctx, s, weights, cache = null) {
+  const out = [];
+  const stack = [{ p: 1, state: s }];
+  while (stack.length) {
+    const { p, state } = stack.pop();
+    for (const d of replaceDist(tctx, state, chooseReplacement(tctx, state, weights, cache))) {
+      if (d.outcome === "replace") stack.push({ p: p * d.p, state: d.state });
+      else out.push({ p: p * d.p, state: d.state, outcome: d.outcome });
+    }
+  }
+  return out;
 }
 
 // The levers at a position: "stay" and { switchTo: j } for each healthy bench
@@ -113,8 +132,13 @@ export function solveAction(tctx, s0, action, { weights, budgetMs = 2000, deadli
       positions++;
       let rs;
       try {
-        const live = state.yourHpPct <= 0 ? replace(tctx, state, chooseReplacement(tctx, state, weights, replCache)) : state;
-        rs = teamTurn(tctx, live, turn === 0 ? action : "stay");
+        // a deferred replacement first (and the turn's pending end with it)
+        const lives = state.yourHpPct <= 0 ? settleReplacements(tctx, state, weights, replCache) : [{ p: 1, state, outcome: null }];
+        rs = [];
+        for (const l of lives) {
+          if (l.outcome) { rs.push({ p: l.p, state: l.state, outcome: l.outcome }); continue; }
+          for (const r of teamTurn(tctx, l.state, turn === 0 ? action : "stay")) rs.push({ ...r, p: l.p * r.p });
+        }
       } catch (e) {
         // The exact roll enumeration refused a turn (tctx.rollOutcomeCap): stop here, with the last complete turn's frontier
         // -- on turn 1, the start itself, which rollouts then play from the
@@ -124,14 +148,16 @@ export function solveAction(tctx, s0, action, { weights, budgetMs = 2000, deadli
       }
       for (const r of rs) {
         const pr = p * r.p;
-        let st = r.state;
         // deferReplace: keep the fainted position as it is (yourHpPct 0); the
-        // replacement is chosen when it is next played (below, or by a rollout).
-        if (r.outcome === "replace") { if (!deferReplace) st = replace(tctx, st, chooseReplacement(tctx, st, weights, replCache)); }
-        else if (r.outcome) { finish(scratch, pr, st, r.outcome, turn + 1); continue; }
-        const k = keyOf(st);
-        const cur = next.get(k);
-        if (cur) cur.p += pr; else next.set(k, { p: pr, state: st });
+        // replacement is chosen when it is next played (above, or by a rollout).
+        let after = [{ p: 1, state: r.state, outcome: r.outcome }];
+        if (r.outcome === "replace") after = deferReplace ? [{ p: 1, state: r.state, outcome: null }] : settleReplacements(tctx, r.state, weights, replCache);
+        for (const a of after) {
+          if (a.outcome) { finish(scratch, pr * a.p, a.state, a.outcome, turn + 1); continue; }
+          const k = keyOf(a.state);
+          const cur = next.get(k);
+          if (cur) cur.p += pr * a.p; else next.set(k, { p: pr * a.p, state: a.state });
+        }
       }
     }
     for (const f of Object.keys(acc)) acc[f] += scratch[f];

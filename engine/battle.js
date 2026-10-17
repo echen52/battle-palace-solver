@@ -95,7 +95,8 @@ export function oppReplacementSlot(B, s) {
   return pick.slot;
 }
 export function oppReplace(B, s) {
-  return oppSwitchIn(B, s, oppReplacementSlot(B, s), { firstTurn: true });
+  // before the turn's end (a KO during the actions): a mid-turn entry, as yours
+  return oppSwitchIn(B, s, oppReplacementSlot(B, s), { firstTurn: s.eotPending ? 2 : true });
 }
 
 // One turn of the battle. action: "stay" or { switchTo: j } (yours). Returns
@@ -115,7 +116,7 @@ export function battleTurn(B, s, action) {
     const rs = d.slot == null ? T.teamTurn(view(B, s), s, action) : oppSwitchTurn(B, s, d.slot, action);
     for (const r of rs) {
       if (r.outcome === "oppLeft" || r.state.oppDraggedOut) throw new Error(`battleTurn: the opponent left the field unhandled (${r.label})`);
-      out.push({ p: d.p * r.p, ...settle(B, r.state), label: r.label, chose: r.chose ?? null });
+      for (const x of settleDist(B, r.state)) out.push({ p: d.p * r.p * x.p, state: x.state, outcome: x.outcome, label: r.label, chose: r.chose ?? null });
     }
   }
   return out;
@@ -165,18 +166,44 @@ function oppSwitchTurn(B, s, j, action) {
   return out;
 }
 const settleLatches = (B, st) => (st.yourHpPct > 0 && st.oppHpPct > 0 ? updateLowHpLatches(T.engineCtx(view(B, st), st), st) : st);
-// What a turn's result means for the battle (exported for the tests).
-export function settle(B, st) {
+// What a turn's result means for the battle, as [{ p, state, outcome }]
+// (exported for the tests). A mon that fainted DURING the actions left the
+// turn's end pending (state.eotPending, logic.js endOfTurnTail): HandleFainted
+// MonActions replaces it, then BattleTurnPassed runs the end of turn with the
+// newcomer in -- which can KO again, so the result is settled again. Your
+// replacement is the caller's choice ("replace"); the opponent's follows yours
+// (battler 0 first, src/battle_util.c:1938-1950), inside replaceYoursDist.
+export function settleDist(B, st) {
   const youDown = st.yourHpPct <= 0, oppDown = st.oppHpPct <= 0;
   const youLeft = T.aliveBench(st).length, oppLeft = aliveOpp(st).length;
-  if (youDown && youLeft === 0) return { state: st, outcome: "lose" };
-  if (oppDown && oppLeft === 0) return { state: st, outcome: "win" };
-  if (youDown) return { state: st, outcome: "replace" };
-  if (oppDown) return { state: oppReplace(B, st), outcome: null };
-  return { state: st, outcome: null };
+  if (youDown && youLeft === 0) return [{ p: 1, state: st, outcome: "lose" }];
+  if (oppDown && oppLeft === 0) return [{ p: 1, state: st, outcome: "win" }];
+  if (youDown) return [{ p: 1, state: st, outcome: "replace" }];
+  if (oppDown) return finishThenSettle(B, oppReplace(B, st));
+  if (st.eotPending) return finishThenSettle(B, st);
+  return [{ p: 1, state: st, outcome: null }];
 }
-// Your replacement after a faint; then the opponent's, if its mon fell too.
+function finishThenSettle(B, st) {
+  if (!st.eotPending) return [{ p: 1, state: st, outcome: null }];
+  return T.finishPending(view(B, st), st).flatMap((r) => settleDist(B, r.state).map((x) => ({ ...x, p: r.p * x.p })));
+}
+// The single-outcome form of settleDist, kept for the tests and tools that
+// settle a position that cannot branch; it throws if it does.
+export function settle(B, st) {
+  const d = settleDist(B, st);
+  if (d.length !== 1) throw new Error(`settle: the pending end of turn branches (${d.length}); use settleDist`);
+  return d[0];
+}
+// Your replacement after a faint; then the opponent's, if its mon fell too;
+// then the turn's pending end. Returns [{ p, state, outcome }].
+export function replaceYoursDist(B, s, j) {
+  let st = T.replaceDist(view(B, s), s, j, { finish: false })[0].state;
+  if (st.oppHpPct <= 0 && aliveOpp(st).length > 0) st = oppReplace(B, st);
+  return st.eotPending ? finishThenSettle(B, st) : settleDist(B, st);
+}
+// The most likely result of your replacement (the decision helpers: a
+// candidate is judged on it; the pending end of turn rarely branches). The
+// battle itself draws from replaceYoursDist.
 export function replaceYours(B, s, j) {
-  const st = T.replace(view(B, s), s, j);
-  return st.oppHpPct <= 0 ? oppReplace(B, st) : st;
+  return replaceYoursDist(B, s, j).reduce((a, x) => (x.p > a.p ? x : a)).state;
 }

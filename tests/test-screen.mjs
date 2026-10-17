@@ -47,11 +47,13 @@ const suic = S.makeScreen({ teamText: read("teams/mlsuicune.txt"), seed: 1 });
   ok(koNull, "boostAtFirstKO is null exactly when the mon scored no KO");
 }
 
-// ── credit goes to the mon that acted: battle 659, Suicune's Toxic then Roar ──
+// ── credit goes to the mon that acted: battle 916, Suicune's Toxic then Roar ──
+// (was battle 659 turn 11 until the replacement-before-end-of-turn fix changed
+// the random path; 916 turn 4 has the same pattern on the fixed engine)
 {
   let sawRoar = false;
-  const l = suic.playBattle(659, "stay", { log: (e) => { if (e.turn === 11 && e.chose?.you === "Toxic" && e.chose?.opp === "Roar" && e.after.youActive !== e.before.youActive) sawRoar = true; } });
-  ok(sawRoar, "battle 659 turn 11: Suicune's Toxic, then a Roar drags Latios in");
+  const l = suic.playBattle(916, "stay", { log: (e) => { if (e.turn === 4 && e.chose?.you === "Toxic" && e.chose?.opp === "Roar" && e.after.youActive !== e.before.youActive) sawRoar = true; } });
+  ok(sawRoar, "battle 916 turn 4: Suicune's Toxic, then a Roar drags Latios in");
   ok(l.c[2].status.some((e) => e.status === "poison") && l.c[1].status.length === 0, `the poisoning is Suicune's, not Latios' (${JSON.stringify(l.c.map((x) => x.status))})`);
 }
 

@@ -229,8 +229,13 @@ async function playBattle(i) {
     // the readable log: the solver's line, the turn as Showdown tells it, where it ended
     let shown = TRACE ? `\n\n${RULE}\nTurn ${turn + 1}    ${before}\nSolver: ${name(action)}${leverText || " (no switch available)"}\n\n`
       + LOG.turn(s0, s, r.label, r.chose).map((b) => b.join("\n")).join("\n\n") : "";
-    if (r.outcome === "replace") {
+    // Your replacement(s): the pending end of turn after a mid-turn faint can KO
+    // the newcomer, so this repeats until none is due (engine/battle.js).
+    let out = r.outcome;
+    while (out === "replace") {
       const cands = T.aliveBench(s);
+      // a candidate is judged on its most likely result (the end of turn rarely branches)
+      const candOf = (c) => Bt.replaceYoursDist(B, s, c).reduce((a, x) => (x.p > a.p ? x : a));
       let j = cands[0], replVals = null;
       if (cands.length > 1) {
         // Each candidate solved; a clearly better one goes in. Otherwise the
@@ -239,7 +244,9 @@ async function playBattle(i) {
         const specOf = (sc) => specFor(d, n, sc, seen.includes(sc.oppActive) ? seen : [...seen, sc.oppActive]);
         const vals = [];
         for (const c of cands) {
-          const sc = Bt.replaceYours(B, s, c);
+          const cr = candOf(c);
+          if (cr.outcome) { vals.push({ j: c, value: cr.outcome === "win" ? 1 : 0, margin: 0 }); continue; }
+          const sc = cr.state;
           const sv = await solve(B, sc, specOf(sc), seedOf(SEED, "repl", n, turn, c));
           vals.push({ j: c, value: sv.value, margin: sv.margin });
         }
@@ -248,7 +255,9 @@ async function playBattle(i) {
         let tied = tiedWithBest(vals);
         if (tied.length > 1 && REPL_POLICY === "tiebreak") {
           for (const c of tied) {
-            const sc = Bt.replaceYours(B, s, c);
+            const cr = candOf(c);
+            if (cr.outcome) continue;
+            const sc = cr.state;
             const sv = await solve(B, sc, specOf(sc), seedOf(SEED, "repl2", n, turn, c), { budget: BUDGET + REPL_EXTRA, fresh: true });
             Object.assign(vals.find((x) => x.j === c), { value: sv.value, margin: sv.margin });
           }
@@ -266,12 +275,12 @@ async function playBattle(i) {
         decisions++;
       }
       const sF = s;
-      s = Bt.replaceYours(B, s, j); note();
+      const q = pick(Bt.replaceYoursDist(B, s, j));
+      s = q.state; note(); out = q.outcome;
       traceRaw(`    fainted -> send in ${B.team[j].species}${replVals ? ` [${replVals.join(" | ")}]` : ""}; now ${where(s)}\n    ${field(s)}`);
       if (TRACE) shown += `\n\nSolver send-in: ${B.team[j].species}${replVals ? `  [${replVals.join(" | ")}]` : " (the only one left)"}\n` + LOG.replacement(sF, s).join("\n");
-    } else if (r.outcome) {
-      result = r.outcome;
     }
+    if (out) result = out;
     if (TRACE) trace(`${shown}\n\n  now ${where(s)}\n  ${field(s)}`);
   }
   traceRaw(`result: ${result ?? "turnCap"}`);

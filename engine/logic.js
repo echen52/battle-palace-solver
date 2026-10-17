@@ -57,6 +57,7 @@ export const ARENA_COMPAT = {
   whiteHerbMoveEnd: false, // White Herb restores at move end, not only at the end of the turn
   items2Pass: false,    // the second end-of-turn item pass (ENDTURN_ITEMS2, after Outrage's confusion)
   recoilCap: false,     // recoil comes off the HP actually removed (an overkill KO caps it)
+  replaceBeforeEot: false, // a mid-turn faint's replacement enters BEFORE the end of turn (ctx.deferEot)
   spite: false,         // Spite removes PP
   grudge: false,        // Grudge empties the KO move's PP
   pp: false,            // PP is spent
@@ -11168,6 +11169,7 @@ function resolveTurnWithOrder(ctx, state, yourMove, oppMove, order, loaf = null)
     const firstActorHp = order[0] === "you" ? s.yourHpPct : s.oppHpPct;
     const secondActorHp = order[0] === "you" ? s.oppHpPct : s.yourHpPct;
     if (firstActorHp <= 0 || secondActorHp <= 0) {
+      faintClear(s); // at the faint, whatever follows (FaintClearSetData)
       if (ARENA_COMPAT.eotAfterKO) {
         snapHp(ctx, s);
         advanceTurn(s);
@@ -11315,7 +11317,52 @@ function traceMark(s) {
 // them only with both standing, since a knockout ended its match; a Palace KO
 // does not end the battle, and the survivor's residuals (burn, poison, weather,
 // Leftovers) are part of what it carries forward.
+// PALACE FORK (emulator check 2026-10-17): a mon that FAINTED DURING THE
+// ACTIONS is replaced before the end of the turn. Every move script ends with
+// Cmd_end -> B_ACTION_TRY_FINISH -> HandleFaintedMonActions (src/battle_script_
+// commands.c:3950-3958, src/battle_util.c:638-645), whose
+// BattleScript_HandleFaintedMon sends the replacement in right then; the end-of-
+// turn effects run later, in BattleTurnPassed, on the newcomer too (its weather
+// chip, its own status, Leftovers; its Intimidate came first; a Leech Seed
+// drains into it). A mon that faints DURING the end of turn is replaced after it,
+// as before (BattleTurnPassed -> HandleFaintedMonActions, battle_main.c:3963-3968).
+// So when ctx.deferEot says a fainted side has a replacement, the turn stops
+// here: the state carries eotPending, and finishTurn runs this tail once the
+// replacement(s) are in (team.js / battle.js). Emulator: 74 of 1,528 mid-turn
+// replacements changed HP that turn (palace-solver/emu, level 2).
 function endOfTurnTail(ctx, ctxEot, s2, pBase, label, results) {
+  // FaintClearSetData runs AT the faint (cleareffectsonfaint, in the faint
+  // script, before the end of turn): what the fainted mon held on its foe is
+  // lifted -- a Wrap it set, the escape prevention it caused, an infatuation
+  // with it (src/battle_main.c:3270-3290). The end of turn then deals no wrap
+  // damage (emulator: traces-given/00187, Whirlpool's user KO'd by Body Slam).
+  faintClear(s2);
+  const dfr = !ARENA_COMPAT.replaceBeforeEot && ctx.deferEot;
+  if (dfr && ((s2.yourHpPct <= 0 && dfr.you) || (s2.oppHpPct <= 0 && dfr.opp))) {
+    results.push({ p: pBase, state: { ...s2, eotPending: true }, label });
+    return;
+  }
+  endOfTurnTailNow(ctx, ctxEot, s2, pBase, label, results);
+}
+// FaintClearSetData's part on the foe, applied at the faint (idempotent):
+// a Wrap, escape prevention or infatuation the fainted mon caused is lifted.
+function faintClear(s) {
+  if (ARENA_COMPAT.replaceBeforeEot) return;
+  if (s.yourHpPct <= 0) { s.oppWrapped = null; setVf(s, "oppCantEscape", false); s.oppAttracted = false; }
+  if (s.oppHpPct <= 0) { s.youWrapped = null; setVf(s, "youCantEscape", false); s.youAttracted = false; }
+}
+// The pending end of turn, after the replacement(s): the same tail, on the
+// position with the newcomer(s) in. Returns [{ p, state, label }].
+function finishTurn(ctx, s) {
+  if (!s.eotPending) throw new Error("finishTurn: no end of turn pending");
+  const st = cloneState(s);
+  delete st.eotPending;
+  const c = effectiveCtx({ ...(ctx.raw ?? ctx), deferEot: null }, st);
+  const results = [];
+  endOfTurnTailNow(c, c, st, 1, "", results);
+  return results;
+}
+function endOfTurnTailNow(ctx, ctxEot, s2, pBase, label, results) {
   const bothUp = s2.yourHpPct > 0 && s2.oppHpPct > 0;
   const anyUp = s2.yourHpPct > 0 || s2.oppHpPct > 0;
   const runEot = ARENA_COMPAT.eotAfterKO ? bothUp : anyUp;
@@ -11573,6 +11620,7 @@ export {
   // assert on the roll classes directly instead of re-deriving them.
   enumerateAiRollOutcomes, AI_SIM_ROLLS, buildAiDamageState,
   buildStartState, resolveTurn, resolveSingleAction, recordAbility, permanentWeatherFromAbility, bumpStage,
+  finishTurn, // PALACE FORK: the end of turn deferred past a mid-turn faint's replacement
   // B3 batch 7a: the volFlags accessor, for tests that inspect a folded flag.
   vf, setVf, VF, TF_YOU_FLINCHED, TF_OPP_FLINCHED, TF_YOU_UNABLE, TF_OPP_UNABLE,
   MOVES, AI_HANDLERS,
