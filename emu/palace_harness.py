@@ -114,7 +114,44 @@ class PalaceHarness:
                 "partyIndex": [self.party_index(0), self.party_index(1)],
                 "latch": self.palace_flags() & 0xF,
                 "weather": e.r16(S("gBattleWeather")),
-                "sideStatuses": [e.r16(S("gSideStatuses")), e.r16(S("gSideStatuses") + 2)]}
+                # struct WishFutureKnock (include/battle.h:164-174): u8 weatherDuration at +40
+                "weatherDuration": e.r8(S("gWishFutureKnock") + 40),
+                "sideStatuses": [e.r16(S("gSideStatuses")), e.r16(S("gSideStatuses") + 2)],
+                # struct SideTimer (include/battle.h:149-162), 12 bytes a side
+                "sideTimers": [{"reflect": e.r8(S("gSideTimers") + 12 * s), "lightscreen": e.r8(S("gSideTimers") + 12 * s + 2),
+                                "mist": e.r8(S("gSideTimers") + 12 * s + 4), "safeguard": e.r8(S("gSideTimers") + 12 * s + 6),
+                                "spikes": e.r8(S("gSideTimers") + 12 * s + 10)} for s in (0, 1)],
+                # DisableStruct.substituteHP (+0xA)
+                "substituteHP": [e.r8(S("gDisableStructs") + DISABLE_STRIDE * b + 0xA) for b in (0, 1)],
+                # gBattleStruct->lastTakenMove (offset 0x98, a u16 per battler): what Mirror Move copies
+                "lastTakenMove": [e.r16(self.bs() + 0x98 + 2 * b) for b in (0, 1)]}
+
+    def send_next(self, limit=3000):
+        """In the party menu opened for a fainted mon: choose a healthy mon and
+        SHIFT it in. The selection reads gPartyMenu.slotId (struct PartyMenu,
+        include/party_menu.h:9-21: two pointers, a bitfield byte, then s8 slotId
+        at +9), so set it and press A (the selection menu) then A (SHIFT, its
+        first item). A slot the game refuses (the fainted mon) leaves the menu
+        up; try the next. True once the battle is back on BattleMainCB2."""
+        e, S = self.e, self.e.sym
+        main = S("BattleMainCB2") & ~1
+        upd = S("CB2_UpdatePartyMenu") & ~1
+        for _ in range(600):           # wait for the menu to finish opening
+            if (e.callback2() & ~1) == upd: break
+            e.frames(1)
+        e.frames(30)
+        party_n = e.r8(S("gPlayerPartyCount"))
+        for slot in range(1, party_n):
+            e.w8(S("gPartyMenu") + 9, slot)
+            e.frames(2, ("A",)); e.frames(20)
+            e.frames(2, ("A",)); e.frames(20)
+            for _ in range(limit):
+                if (e.callback2() & ~1) == main: return True
+                if (e.callback2() & ~1) == upd and _ > 120: break  # still in the menu: refused
+                e.frames(1)
+            # clear a refusal message / submenu and try the next slot
+            for _ in range(3): e.frames(2, ("B",)); e.frames(15)
+        return False
 
     def choose_fight(self):
         e, S = self.e, self.e.sym
@@ -141,7 +178,11 @@ class PalaceHarness:
             # while we waited for the action menu -- clearing would erase its mask.
             if not first: e.w8(self.bs() + PALACE_FLAGS, self.palace_flags() & 0xF)
             turns.append({"turnCounter": self.turn_counter(), "pre": self.snapshot(), "events": [],
-                          "choice": [None, None], "unable": [False, False]})
+                          "choice": [None, None], "unable": [False, False],
+                          # every party slot seen in, per battler, during the turn: a mid-turn
+                          # switch (Baton Pass, Roar, a faint and replacement) shows here even
+                          # when the same mon is back in by the turn's end
+                          "idxSeen": [[self.party_index(0)], [self.party_index(1)]]})
 
         open_turn(first=True)
         last_ev, pressed_at = None, -100
@@ -186,6 +227,8 @@ class PalaceHarness:
                         c["percent"] = rng_next(sel)[1] % 100
                     t["choice"][b] = c
                 if self.unable(b): t["unable"][b] = True
+                pi = self.party_index(b)
+                if pi not in t["idxSeen"][b]: t["idxSeen"][b].append(pi)
             if e.r32(S("gBattleMainFunc")) & ~1 == run_actions:
                 cur = (e.r8(S("gBattlerAttacker")), e.r16(S("gCurrentMove")))
                 if cur != last_ev and cur[1] != 0:
@@ -200,8 +243,17 @@ class PalaceHarness:
                 continue
             if self.battle_over():
                 t["post"] = self.snapshot(); return "battle over"
-            if battle_mon(e, 0)["hp"] == 0:
-                t["post"] = self.snapshot(); return "your mon fainted"
+            # Your mon fainted: the game asks for a replacement right after the
+            # action that KO'd it -- Cmd_end -> B_ACTION_TRY_FINISH ->
+            # HandleFaintedMonActions -> BattleScript_HandleFaintedMon's
+            # openpartyscreen (src/battle_util.c:638-645), BEFORE the turn's
+            # end-of-turn effects -- by leaving BattleMainCB2 for the party menu.
+            # Record that mid-turn state, send in the next healthy mon, and play on.
+            if battle_mon(e, 0)["hp"] == 0 and (e.callback2() & ~1) != (S("BattleMainCB2") & ~1):
+                t.setdefault("midFaint", []).append(self.snapshot())
+                if not self.send_next():
+                    t["post"] = self.snapshot(); return "your mon fainted (no replacement driven)"
+                continue
             if self.controller() == self.fn_action and i - pressed_at > 30:
                 self.choose_fight(); pressed_at = i
                 continue
