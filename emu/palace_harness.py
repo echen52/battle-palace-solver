@@ -24,7 +24,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ARENA_EMU = os.path.normpath(os.path.join(HERE, "..", "..", "arena-solver", "emu"))
 sys.path.insert(0, ARENA_EMU)
 from emu import Emu  # noqa: E402
-from harness import decode_party_mon, battle_mon  # noqa: E402
+from harness import decode_party_mon, battle_mon, Harness as ArenaHarness  # noqa: E402
 
 SAVE = os.path.join(ARENA_EMU, "work", "palace-lobby.sav")
 OVERWORLD = os.path.join(ARENA_EMU, "work", "overworld.state")
@@ -34,6 +34,7 @@ PALACE_FLAGS = 0x92            # offsetof(struct BattleStruct, palaceFlags)
 PROTECT_STRIDE = 16            # sizeof(struct ProtectStruct): 4 + 4 + 4 + 1 + 1, padded
 PALACE_UNABLE_BIT = 1 << 20    # ProtectStruct word 0, bit 20
 DISABLE_STRIDE = 0x1C          # sizeof(struct DisableStruct): sym size 0x70 / 4 battlers
+CHOICED_MOVE = 0xC8            # offsetof(struct BattleStruct, choicedMove), counted from palaceFlags 0x92
 BATTLE_TYPE_PALACE = 1 << 17   # include/constants/battle.h:76
 SPECIAL_BATTLE_PALACE = 4      # include/constants/battle_frontier.h:40
 VAR_FRONTIER_BATTLE_MODE = 0x40CE
@@ -71,6 +72,12 @@ class PalaceHarness:
         for i in range(6):
             e.write(base + 100 * i, raws[i] if i < len(raws) else bytes(100))
         e.w8(S("gPlayerPartyCount"), len(raws))
+
+    def give_mon(self, species, item, ability_num, moves):
+        """arena-solver's give_mon (givemon at Lv50: CreateMon with a random
+        personality, so a random nature, and the GAME computes the stats; then
+        the ability bit and moves set in place). It uses only .e and .run_script."""
+        return ArenaHarness.give_mon(self, species, item, ability_num, moves)
 
     def start_palace_battle(self, trainer_id, seed):
         """DoSpecialTrainerBattle(SPECIAL_BATTLE_PALACE) (src/battle_tower.c), singles, Lv50."""
@@ -138,8 +145,22 @@ class PalaceHarness:
 
         open_turn(first=True)
         last_ev, pressed_at = None, -100
+        # every flip of a low-HP latch bit, with the battler's state in that frame:
+        # a set must come from a checkpoint at <= half HP, a clear from a
+        # switch-out or faint (src/battle_main.c:3240, 3335)
+        trace["latchFlips"] = flips = []
+        latch_prev = self.palace_flags() & 0xF
         for i in range(limit):
             t = turns[-1]
+            lf = self.palace_flags() & 0xF
+            if lf != latch_prev:
+                for b in (0, 1):
+                    if (lf ^ latch_prev) >> b & 1:
+                        bm = battle_mon(e, b)
+                        flips.append({"turn": len(turns) - 1, "b": b, "to": lf >> b & 1, "hp": bm["hp"], "maxHP": bm["maxHP"],
+                                      "status1": bm["status1"], "species": bm["species"], "partyIndex": self.party_index(b),
+                                      "frame": e.core.frame_counter})
+                latch_prev = lf
             for b in (0, 1):
                 mv = self.chosen(b)
                 if mv and t["choice"][b] is None:
@@ -150,7 +171,15 @@ class PalaceHarness:
                          # gDisableStructs[b].encoredMove (struct DisableStruct, 28 bytes, u16 at +6):
                          # an Encored turn is forced before the controller is asked
                          # (src/battle_main.c:4192-4198), so no Palace choice ran
-                         "encored": e.r16(S("gDisableStructs") + DISABLE_STRIDE * b + 6)}
+                         "encored": e.r16(S("gDisableStructs") + DISABLE_STRIDE * b + 6),
+                         # what CheckMoveLimitations reads (src/battle_util.c:1095-1122), so the
+                         # diff can rebuild the fallback's usable set: Choice lock
+                         # (gBattleStruct->choicedMove[b], offset 0xC8, checked against a CB turn),
+                         # Disable (DisableStruct +4), Taunt (DisableStruct +0x13, low nibble)
+                         "choiced": e.r16(self.bs() + CHOICED_MOVE + 2 * b),
+                         "disabled": e.r16(S("gDisableStructs") + DISABLE_STRIDE * b + 4),
+                         "taunt": e.r8(S("gDisableStructs") + DISABLE_STRIDE * b + 0x13) & 0xF,
+                         "status2": bm["status2"], "item": bm["item"]}
                     if b == 0:
                         sel = e.r32(S("gBattlePalaceMoveSelectionRngValue"))
                         c["selRng"] = sel
@@ -180,12 +209,21 @@ class PalaceHarness:
         raise RuntimeError("battle did not finish within limit")
 
 
-def run_battle(trainer_id, seed, party=(1, 2, 3), out=None):
+def run_battle(trainer_id, seed, party=(1, 2, 3), out=None, give=None, give_seed=0):
+    """party: the save's slots to keep, in order. give: instead, a list of
+    {species, item, abilityNum, moves} created in the game (random natures);
+    give_seed seeds the RNG givemon's CreateMon draws from."""
     os.makedirs(WORK, exist_ok=True)
-    save_copy = os.path.join(WORK, f"save-{trainer_id}-{seed:08x}.sav")
+    save_copy = os.path.join(WORK, f"save-{trainer_id}-{seed:08x}-{os.getpid()}.sav")
     shutil.copyfile(SAVE, save_copy)
     h = PalaceHarness(save_copy)
-    h.set_party(list(party))
+    if give:
+        h.set_party([])
+        h.e.w32(h.e.sym("gRngValue"), give_seed)
+        for g in give: h.give_mon(g["species"], g["item"], g["abilityNum"], g["moves"])
+        party = tuple(range(len(give)))
+    else:
+        h.set_party(list(party))
     player = [decode_party_mon(h.e.read(h.e.sym("gPlayerParty") + 100 * i, 100)) for i in range(len(party))]
     h.start_palace_battle(trainer_id, seed)
     enemy = [decode_party_mon(h.e.read(h.e.sym("gEnemyParty") + 100 * i, 100)) for i in range(3)]
