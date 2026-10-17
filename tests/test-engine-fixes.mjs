@@ -98,5 +98,90 @@ const pOf = (res, f) => res.filter((r) => f(r.state)).reduce((a, r) => a + r.p, 
   ok(near(pOf(L.resolveTurn(ctx, s0, "Splash", "Sheer Cold"), (x) => x.yourHpPct <= 0), pHit), "no sub: Sheer Cold still KOs on a hit");
 }
 
+// ── Weather counts down before its damage: no chip on the turn it ends ─────
+// ENDTURN_SANDSTORM / ENDTURN_HAIL (src/battle_util.c:1374-1385, :1410-1424):
+// `--weatherDuration == 0` ends the weather INSTEAD of the damage. Emulator:
+// traces-given/00191 (Sandstorm on turn 1 chips turns 1-4, subsides on turn 5).
+{
+  const you = mk("Snorlax", "Adamant", ["Splash"], "Thick Fat");
+  const opp = mk("Slowbro", "Relaxed", ["Splash"], "Oblivious");
+  const ctx = { you, opp, noLabels: true };
+  const s0 = L.buildStartState({ you, opp });
+  const chip = (mon) => (Math.max(1, Math.floor(mon.stats.hp / 16)) / mon.stats.hp) * 100;
+  for (const w of ["sandstorm", "hail"]) {
+    const last = L.resolveTurn(ctx, { ...s0, weatherType: w, weatherTurns: 1 }, "Splash", "Splash");
+    ok(last.every((r) => r.state.yourHpPct === 100 && r.state.oppHpPct === 100 && r.state.weatherType == null),
+      `${w} with 1 turn left: ends with no chip`);
+    const more = L.resolveTurn(ctx, { ...s0, weatherType: w, weatherTurns: 2 }, "Splash", "Splash");
+    ok(more.every((r) => near(r.state.yourHpPct, 100 - chip(you)) && r.state.weatherType === w && r.state.weatherTurns === 1),
+      `${w} with 2 turns left: chips, 1 left`);
+  }
+  const perm = L.resolveTurn(ctx, { ...s0, weatherType: "sandstorm", weatherTurns: null }, "Splash", "Splash");
+  ok(perm.every((r) => near(r.state.oppHpPct, 100 - chip(opp)) && r.state.weatherType === "sandstorm" && r.state.weatherTurns == null),
+    "permanent sandstorm (Sand Stream): chips, stays");
+  // a 5-turn sandstorm set this turn chips 4 times then ends (the decomp's count)
+  let st = { ...s0, weatherType: "sandstorm", weatherTurns: 5 }, chips = 0;
+  for (let t = 0; t < 6 && st.weatherType; t++) {
+    const before = st.yourHpPct;
+    st = L.resolveTurn(ctx, st, "Splash", "Splash")[0].state;
+    if (st.yourHpPct < before) chips++;
+  }
+  ok(chips === 4 && st.weatherType == null, `a 5-turn sandstorm chips 4 times (got ${chips}) then ends`);
+}
+
+// ── White Herb restores at MOVE END, before the foe's move ─────────────────
+// ITEMEFFECT_MOVE_END holds HOLD_EFFECT_RESTORE_STATS (src/battle_util.c:
+// 3739-3755), run after every move (battle_script_commands.c:4330-4335).
+// Emulator: traces-given/00096 (a White Herb Superpower user took the slower
+// foe's Earthquake on a restored Defense).
+{
+  const opp = L.buildMon({ species: "Heracross", level: 50, nature: "Jolly", moves: ["Superpower"], ability: "Guts", item: "White Herb", ivs: IV, evs: { spe: 252 }, friendship: 255 });
+  const plain = L.buildMon({ species: "Heracross", level: 50, nature: "Jolly", moves: ["Superpower"], ability: "Guts", item: null, ivs: IV, evs: { spe: 252 }, friendship: 255 });
+  const you = mk("Snorlax", "Adamant", ["Earthquake"], "Thick Fat", { atk: 252 });
+  const run = (o) => L.resolveTurn({ you, opp: o, noLabels: true, exactRoll: true }, L.buildStartState({ you, opp: o }), "Earthquake", "Superpower");
+  const herb = run(opp);
+  ok(herb.every((r) => r.state.oppStages.atk >= 0 && r.state.oppStages.def >= 0), "no branch keeps Superpower's -1/-1");
+  ok(pOf(herb, (x) => x.oppBerryConsumed) > 0.5, "the herb is used whenever Superpower landed");
+  // the Earthquake that follows hits Defense +0: same damage as into a Heracross whose Superpower missed.
+  // Compare the largest damage branch (16 rolls, no crit) against a mon at -1 Def: it must be SMALLER.
+  const maxDmg = (res) => Math.max(...res.filter((r) => r.state.oppHpPct > 0).map((r) => 100 - r.state.oppHpPct));
+  const noHerb = run(plain);
+  ok(maxDmg(herb) < maxDmg(noHerb), `Earthquake after the herb does less than into -1 Def (${maxDmg(herb).toFixed(2)}% vs ${maxDmg(noHerb).toFixed(2)}%)`);
+}
+
+// ── ENDTURN_ITEMS2: the cure berries run again after Outrage / Yawn ────────
+// The last per-battler end-of-turn step (src/battle_util.c:1504-1508), moveTurn
+// TRUE: cure berries and White Herb only. Emulator: traces/00161 (a Persim
+// Dragonite chose freely the turn after its 2-turn Outrage).
+{
+  const drag = L.buildMon({ species: "Dragonite", level: 50, nature: "Adamant", moves: ["Outrage"], ability: "Inner Focus", item: "Persim Berry", ivs: IV, evs: {}, friendship: 255 });
+  const wall = mk("Skarmory", "Impish", ["Splash"], "Keen Eye");
+  const ctx = { you: wall, opp: drag, noLabels: true };
+  const s0 = { ...L.buildStartState({ you: wall, opp: drag }), oppLock: { move: "Outrage", kind: "rampage", n: 1 } };
+  const res = L.resolveTurn(ctx, s0, "Splash", "Outrage");
+  ok(res.every((r) => r.state.oppLock == null && !r.state.oppConfused && r.state.oppBerryConsumed),
+    "Outrage's last turn: the self-confusion is cured by Persim the same turn");
+  const sleepy = L.buildMon({ species: "Snorlax", level: 50, nature: "Adamant", moves: ["Splash"], ability: "Thick Fat", item: "Lum Berry", ivs: IV, evs: {}, friendship: 255 });
+  const ctx2 = { you: sleepy, opp: wall, noLabels: true };
+  const y0 = { ...L.buildStartState({ you: sleepy, opp: wall }), youYawnTurns: 1 };
+  const yres = L.resolveTurn(ctx2, y0, "Splash", "Splash");
+  ok(yres.every((r) => r.state.youStatus == null && r.state.youBerryConsumed), "Yawn's sleep is cured by Lum the same turn");
+}
+
+// ── Recoil comes off the HP actually removed ───────────────────────────────
+// gHpDealt caps at the target's HP on a KO (src/battle_script_commands.c:
+// 1923-1927); MOVE_EFFECT_RECOIL_33 is gHpDealt / 3, min 1 (:2630-2650).
+// Emulator: traces-given/00054, 00064, 00154, 00213.
+{
+  const you = mk("Snorlax", "Adamant", ["Double-Edge"], "Thick Fat", { atk: 252, spe: 252 });
+  const opp = mk("Slowbro", "Relaxed", ["Splash"], "Oblivious");
+  const ctx = { you, opp, noLabels: true, exactRoll: true };
+  const s0 = { ...L.buildStartState({ you, opp }), oppHpPct: (10 / opp.stats.hp) * 100 };
+  const res = L.resolveTurn(ctx, s0, "Double-Edge", "Splash");
+  const ko = res.filter((r) => r.state.oppHpPct <= 0);
+  const lost = (r) => Math.round(((100 - r.state.yourHpPct) / 100) * you.stats.hp);
+  ok(ko.length > 0 && ko.every((r) => lost(r) === 3), `an overkill Double-Edge on 10 HP recoils floor(10/3) = 3 (got ${[...new Set(ko.map(lost))]})`);
+}
+
 console.log(`${fail ? "FAIL" : "ok"}  engine fixes: ${pass}/${pass + fail}`);
 process.exit(fail ? 1 : 0);

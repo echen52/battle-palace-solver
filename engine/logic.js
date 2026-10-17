@@ -53,6 +53,10 @@ export const ARENA_COMPAT = {
   yawnDraw: false,      // Yawn's sleep: 2..5 drawn, not a fixed 2
   perish: false,        // Perish Song counts down and faints
   eotAfterKO: false,    // the turn's end-of-turn effects still run after a knockout
+  weatherExpiry: false, // weather counts down BEFORE its damage: no chip on the turn it ends
+  whiteHerbMoveEnd: false, // White Herb restores at move end, not only at the end of the turn
+  items2Pass: false,    // the second end-of-turn item pass (ENDTURN_ITEMS2, after Outrage's confusion)
+  recoilCap: false,     // recoil comes off the HP actually removed (an overkill KO caps it)
   spite: false,         // Spite removes PP
   grudge: false,        // Grudge empties the KO move's PP
   pp: false,            // PP is spent
@@ -2962,6 +2966,15 @@ const PINCH_ABILITY_TYPE = {
 // ticking in the background (include/battle_util.h:47-48, WEATHER_HAS_EFFECT).
 // One shared helper so every consumption site (damage, speed, accuracy,
 // end-of-turn chip) agrees on whether weather actually does anything.
+// The weather countdown: once per end of turn unless permanent (null turns);
+// reaching 0 clears the weather (src/battle_util.c:1340-1424).
+function tickWeather(s) {
+  if (s.weatherType != null && s.weatherTurns != null && --s.weatherTurns <= 0) {
+    s.weatherType = null;
+    s.weatherTurns = null;
+  }
+}
+
 function effectiveWeather(state, you, opp) {
   if (you.ability === "Cloud Nine" || you.ability === "Air Lock") return null;
   if (opp.ability === "Cloud Nine" || opp.ability === "Air Lock") return null;
@@ -6061,6 +6074,18 @@ for (const eff of Object.keys(HOLD_EFFECT_BOOSTED_TYPE)) {
 // are tryCureWithBerry) — src/battle_util.c:3336-3455. A mon holds exactly one
 // item, so every case here is mutually exclusive with every other AND with the
 // cure berries, which is why they share one single-use flag.
+// White Herb outside the end-of-turn ITEMS1 pass (move end; ENDTURN_ITEMS2):
+// the item HELD now (as tryCureWithBerry -- a Trick may have moved one), on a
+// mon still standing. tryEndOfTurnItem writes the stage object in place and
+// branches share it, so it gets a copy first.
+function whiteHerbNow(s, side, mon) {
+  const ov = s[side + "ItemOverride"], held = ov !== undefined ? ov : mon.item;
+  if (!(s[side === "you" ? "yourHpPct" : "oppHpPct"] > 0) || !held) return;
+  if (itemData(held)?.holdEffect !== "HOLD_EFFECT_RESTORE_STATS") return;
+  s[side + "Stages"] = { ...s[side + "Stages"] };
+  tryEndOfTurnItem(s, side, { ...mon, item: held });
+}
+
 function tryEndOfTurnItem(s, side, mon) {
   // itemData() returns null for "no item" (null, "" or the literal "None") and
   // undefined for a name the ROM data does not have -- which is a real error,
@@ -7886,6 +7911,12 @@ function applyMove(ctx, s, actor, ...rest) {
   // unparalysed that same turn (emulator: traces-given/00832).
   tryCureWithBerry(s, "you", ctx.you);
   tryCureWithBerry(s, "opp", ctx.opp);
+  // PALACE FORK (emulator check 2026-10-17): the same ITEMEFFECT_MOVE_END switch
+  // holds HOLD_EFFECT_RESTORE_STATS (src/battle_util.c:3739-3755), so White
+  // Herb restores a drop right after the move -- a Superpower user's -1/-1 is
+  // gone before the foe's move hits it (emulator: traces-given/00096). It ran
+  // only at the end of the turn (and on Intimidate) here.
+  if (!ARENA_COMPAT.whiteHerbMoveEnd) { whiteHerbNow(s, "you", ctx.you); whiteHerbNow(s, "opp", ctx.opp); }
   updateLastLanded(ctx, s, actor, rest);
 }
 // PALACE FORK (Phase E): gLastLandedMoves after an action.
@@ -8836,7 +8867,12 @@ function applyMoveCore(ctx, s, actor, moveName, hit, selfHit, secondaryTriggered
             if (hitDmg >= foeRawHp) hitDmg = Math.max(0, foeRawHp - 1);
           }
           s[foeHpKey] = hpSub(s[foeHpKey], hitDmg, foeMon.stats.hp);
-          recoilBasis = hitDmg;
+          // PALACE FORK (emulator check 2026-10-17): FIXED -- recoil comes off
+          // gHpDealt, the HP actually removed (:1923-1927), so an overkill KO caps
+          // it (emulator: traces-given/00054, 00064, 00154, 00213: Double-Edge KOs
+          // whose recoil the engine overstated; 00064's attacker "died" of it).
+          // ARENA_COMPAT.recoilCap restores the old raw basis described below.
+          recoilBasis = ARENA_COMPAT.recoilCap ? hitDmg : Math.min(hitDmg, foeAbsHpBefore);
           // FINDING (deliberately NOT fixed in change #10 — recoil is checkpointed):
           // recoilBasis is the RAW hitDmg, uncapped. Source's gHpDealt caps at the
           // HP actually removed on an overkill KO (:1927), and source recoil is
@@ -9243,6 +9279,14 @@ function applyEndOfTurnEffects(ctx, s, shedSkinCure = null, yawnSleep = null) {
   // Ingrain healing first could otherwise be wrongly fainted by weather chip
   // if the order were reversed. 1/16 max HP (floor, min 1), non-immune types
   // only; skipped entirely if Cloud Nine/Air Lock suppresses weather.
+  // PALACE FORK (emulator check 2026-10-17): the countdown comes FIRST. Each
+  // weather step decrements weatherDuration and, at 0, ends the weather
+  // (BattleScript_SandStormHailEnds) INSTEAD of dealing damage
+  // (src/battle_util.c:1374-1385, sandstorm; hail :1410-1424 alike), so the
+  // turn it ends deals no chip. The engine counted down after the chip: one
+  // tick too many (emulator: traces-given/00191, Sandstorm set on turn 1 chips
+  // on turns 1-4 and subsides on turn 5). Rain / sun end at the same step.
+  if (!ARENA_COMPAT.weatherExpiry) tickWeather(s);
   const weather = effectiveWeather(s, you, opp);
   if ((weather === "sandstorm" || weather === "hail")) {
     if (s.yourHpPct > 0 && !isWeatherChipImmune(weather, you, s.youCharging)) {
@@ -9529,10 +9573,7 @@ function applyEndOfTurnEffects(ctx, s, shedSkinCure = null, yawnSleep = null) {
   // global condition), UNLESS permanent (weatherTurns stays null forever in
   // that case — src/battle_util.c:1340-1424, the `!(PERMANENT) && --counter`
   // short-circuit). Reaching 0 clears BOTH weatherType and weatherTurns.
-  if (s.weatherType != null && s.weatherTurns != null && --s.weatherTurns <= 0) {
-    s.weatherType = null;
-    s.weatherTurns = null;
-  }
+  if (ARENA_COMPAT.weatherExpiry) tickWeather(s); // the Arena engine's position (after the chip)
   // Yawn: 2-turn drowsy counter (src/battle_util.c ENDTURN_YAWN, :1753-1771)
   // ticks down regardless of what else happens; when it reaches 0, the
   // target falls asleep for real IF it's still status-free and doesn't have
@@ -9567,6 +9608,20 @@ function applyEndOfTurnEffects(ctx, s, shedSkinCure = null, yawnSleep = null) {
         cancelMultiTurnMoves(s, "opp"); // ENDTURN_YAWN calls it explicitly (src/battle_util.c:1761) -- not via SetMoveEffect, as batch 2's note said
       }
     }
+  }
+  // PALACE FORK (emulator check 2026-10-17): ENDTURN_ITEMS2, the LAST
+  // per-battler step (src/battle_util.c:1504-1508), runs
+  // ItemBattleEffects(ITEMEFFECT_NORMAL, moveTurn TRUE). With moveTurn set,
+  // Sitrus, Leppa, Leftovers and the pinch / flavor berries are gated off
+  // (:3337, :3348, :3401, :3228, :3431-3465); the status-cure berries and
+  // White Herb are not. So a confusion Outrage's end just caused, or Yawn's
+  // sleep, is cured the same turn (emulator: traces/00161, a Persim Dragonite
+  // free to choose again the turn after its 2-turn Outrage).
+  if (!ARENA_COMPAT.items2Pass) {
+    if (s.yourHpPct > 0) tryCureWithBerry(s, "you", you);
+    if (s.oppHpPct > 0) tryCureWithBerry(s, "opp", opp);
+    whiteHerbNow(s, "you", you);
+    whiteHerbNow(s, "opp", opp);
   }
 }
 
