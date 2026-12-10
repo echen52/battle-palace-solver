@@ -303,6 +303,100 @@ export function replacementDist(dist, you, fainted) {
   return [...out.values()].sort((a, b) => b.p - a.p);
 }
 
+// ── 3. What the second mon's arrival says ──────────────────────────────────
+// When the lead faints, GetMostSuitableMonToSwitchInto (above) picks the
+// replacement with no randomness: the only unknowns are WHICH two teammates
+// were drawn and their party order. So seeing the second mon come in after
+// the lead's faint is evidence: every (slot 1, slot 2) draw in which the pick
+// would have been the OTHER teammate is ruled out. A teammate that ties with
+// the second (same step-1 score, or same step-2 damage) and so wins on party
+// order alone keeps the draws in which it sits later in the party -- with
+// both orders equally likely in the draw, about half its weight.
+//
+// Only for a replacement after the lead FAINTED. A voluntary switch runs
+// ShouldSwitch (should-switch.js), whose picks follow other rules; use no
+// evidence for it.
+//
+// you:     { types, ability, foresighted } -- your mon out when the lead fainted
+//          (battle types, as for mostSuitable).
+// fainted: { types } -- the lead's battle types (its species types unless an
+//          ability such as Color Change changed them).
+// secondIds: the frontier ids the second mon can be (every set of its species
+//          you have not ruled out, or just the one set).
+// Returns, all over the draws that put a secondIds set beside the lead:
+//   thirds:  [{ id, ivs, p, prior }]  p = with the evidence, prior = without
+//   seconds: [{ id, p, prior }]       the same for the second's own set
+//   verdict(secondId, thirdId) -> { keep: "full" | "half" | "out", ... } why
+// Throws when no draw fits (the second could not come in against that mon).
+export function arrivalEvidence(dist, you, fainted, secondIds) {
+  const want = new Set(secondIds);
+  const thirds = new Map(), seconds = new Map(), pairs = new Map();
+  let priorTotal = 0, postTotal = 0;
+  const add = (m, k, init, field, p) => { if (!m.has(k)) m.set(k, { ...init, p: 0, prior: 0 }); m.get(k)[field] += p; };
+  for (const d of dist) {
+    for (const i of [0, 1]) {
+      const sec = d.slots[i];
+      if (!want.has(sec)) continue;
+      const third = d.slots[1 - i];
+      const pick = mostSuitable(you, fainted, [null, { id: d.slots[0] }, { id: d.slots[1] }], 0);
+      const won = pick.slot === i + 1;
+      priorTotal += d.p;
+      add(thirds, `${third}|${d.ivs}`, { id: third, ivs: d.ivs }, "prior", d.p);
+      add(seconds, sec, { id: sec }, "prior", d.p);
+      const pk = `${sec}|${third}`;
+      if (!pairs.has(pk)) pairs.set(pk, { orders: 0, won: 0 });
+      pairs.get(pk).orders++; if (won) pairs.get(pk).won++;
+      if (!won) continue;
+      postTotal += d.p;
+      add(thirds, `${third}|${d.ivs}`, { id: third, ivs: d.ivs }, "p", d.p);
+      add(seconds, sec, { id: sec }, "p", d.p);
+    }
+  }
+  if (priorTotal === 0) throw new Error("next-in: the second mon cannot be the lead's teammate here");
+  if (postTotal === 0) {
+    const err = new Error("next-in: no draw fits -- against that mon the AI would never send this one in second after the lead fainted");
+    err.code = "ARRIVAL_IMPOSSIBLE";
+    throw err;
+  }
+  const norm = (m) => [...m.values()].map((x) => ({ ...x, p: x.p / postTotal, prior: x.prior / priorTotal })).sort((a, b) => b.p - a.p || b.prior - a.prior);
+  function verdict(secondId, thirdId) {
+    const c = pairs.get(`${secondId}|${thirdId}`);
+    const keep = !c ? null : c.won === 0 ? "out" : c.won < c.orders ? "half" : "full";
+    return { keep, ...explainPick(you, fainted, secondId, thirdId) };
+  }
+  return { thirds: norm(thirds), seconds: norm(seconds), verdict };
+}
+
+// The two candidates' standing in GetMostSuitableMonToSwitchInto, for the
+// words: step 1 = how hard your types hit it (10 = neutral) and its moves the
+// AI flags super effective on you; step 2 = its best move's AI damage (3,
+// x1.5 when the move's type matches the FAINTED mon's -- the source reuses
+// the fainted battler as attacker; power-1 moves such as Counter skipped).
+// Which one comes in is decided by mostSuitable itself, not here.
+export function explainPick(you, fainted, aId, bId) {
+  const yt = [you.types[0], you.types[1] ?? you.types[0]];
+  const one = (id) => {
+    const e = POOL_BY_ID[id];
+    const [d1, d2] = speciesTypes(e.species);
+    let score = MUL_NORMAL;
+    score = modulateByType(yt[0], d1, d2, score);
+    score = modulateByType(yt[1], d1, d2, score);
+    const seMoves = e.moves.filter((mv) => typeCalc(mv, fainted.types, you, 0).flags & SE);
+    let best = { move: null, dmg: 0, stab: false };
+    for (const mv of e.moves) {
+      if (L.MOVES[mv].power === 1) continue;
+      const dmg = typeCalc(mv, fainted.types, you, 3).dmg;
+      if (dmg > best.dmg) best = { move: mv, dmg, stab: fainted.types.includes(L.MOVES[mv].type) };
+    }
+    return { id, key: e.key, score, seMoves, best };
+  };
+  const a = one(aId), b = one(bId);
+  // which step decides: step 1 when either can pass it (a step-1 pass needs
+  // a score above 0 and a super-effective move)
+  const step = (a.score > 0 && a.seMoves.length) || (b.score > 0 && b.seMoves.length) ? 1 : 2;
+  return { step, second: a, third: b };
+}
+
 // The replacement mon as the engine builds an opponent. Two-ability species
 // get each ability half the time (CreateMonWithEVSpreadNatureOTID rolls the
 // personality; the ability bit is personality & 1).
@@ -381,9 +475,13 @@ export function shareOf(table, curHp) {
 // second: when you are fighting the opponent's SECOND mon, its pool key. Then
 // only one teammate is left and it is the replacement whoever you have out;
 // its distribution is the pairs (lead, second, third) the draw allows, the
-// third's weight summed over both slot orders. Stated limit: which mon came
-// in second also tells something about the third (GetMostSuitable chose it
-// over the third against your mon at the time) -- that evidence is not used.
+// third's weight summed over both slot orders.
+// arrival: { you: { types, ability, foresighted }, fainted?: { types } } --
+// when the second came in because the lead FAINTED, your mon out at that
+// moment (and the lead's battle types, default its species types). Then the
+// third's odds use the evidence of that pick (arrivalEvidence above): draws
+// in which the AI would have sent the third in instead are ruled out. Leave
+// it out when the second was switched in by choice, or you do not know.
 // (Fighting the THIRD mon: no replacement; do not build a next-in.)
 //
 // brain: "Spenser Silver" / "Spenser Gold" -- his team is known, so the
@@ -391,7 +489,7 @@ export function shareOf(table, curHp) {
 // challenge / battle / trainerId are not used.
 // level: the opponents' level -- 50, or Open Level's (60+; high-tier sets
 // drawable). Left out of the spec at 50 so level-50 specs are unchanged.
-export function makeNextIn({ lead, second = null, challenge, battle, trainerId, brain = null, level = 50 } = {}, warm = null) {
+export function makeNextIn({ lead, second = null, challenge, battle, trainerId, brain = null, level = 50, arrival = null } = {}, warm = null) {
   if (!(Number.isInteger(level) && (level === 50 || (level >= 60 && level <= 100)))) throw new Error(`next-in: level must be 50 or 60-100 (got ${level})`);
   const open = level !== 50;
   const e = FRONTIER_POOL[lead];
@@ -411,7 +509,11 @@ export function makeNextIn({ lead, second = null, challenge, battle, trainerId, 
     dist = warm?.dist ?? teammateDist(trainerPrior({ challenge, battle, trainerId }), e.index, { open });
   }
   let thirdDist = null;
-  if (e2) {
+  if (e2 && arrival && !brain) {
+    const fainted = arrival.fainted ?? { types: speciesTypes(e.species) };
+    const ev = arrivalEvidence(dist, arrival.you, fainted, [idOf(second)]);
+    thirdDist = ev.thirds.filter((x) => x.p > 0).map((x) => ({ p: x.p, id: x.id, ivs: x.ivs, by: { last: x.p } }));
+  } else if (e2) {
     const m = new Map();
     for (const d of dist) {
       const i = d.slots.indexOf(idOf(second));
@@ -448,5 +550,5 @@ export function makeNextIn({ lead, second = null, challenge, battle, trainerId, 
     return share;
   }
   const exportCache = () => ({ dist, repl: [...replCache], tables: [...tableCache] });
-  return { spec: { lead, second, challenge, battle, trainerId, brain, ...(open ? { level } : {}) }, lead, leadId: idOf(lead), dist, replacements, expectedHitShare, exportCache };
+  return { spec: { lead, second, challenge, battle, trainerId, brain, ...(open ? { level } : {}), ...(arrival ? { arrival } : {}) }, lead, leadId: idOf(lead), dist, replacements, expectedHitShare, exportCache };
 }

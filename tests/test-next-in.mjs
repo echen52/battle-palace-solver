@@ -16,6 +16,7 @@ const SD = await import(E("showdown.js"));
 const { FRONTIER_TRAINERS, TRAINER_ID_RANGES, TRAINER_ID_RANGES_HARD } = await import(E("frontier-trainers.js"));
 const { FRONTIER_POOL: P } = await import(E("frontier-pool.js"));
 const { getOpponentConfig } = await import(E("opponent-adapter.js"));
+const { SPECIES } = await import(E("species-data.js"));
 
 let pass = 0, fail = 0;
 const ok = (c, m) => { if (c) pass++; else { fail++; console.log("FAIL", m); } };
@@ -277,6 +278,108 @@ const team = SD.buildTeam(fs.readFileSync(path.join(here, "../teams/user-test-te
   const you = { types: ["Water"], ability: "Pressure" }, opp = { types: ["Fire"] };
   const r100 = ni100.replacements(you, opp), r50 = ni50.replacements(you, opp);
   ok(r100.some((r) => r.id > 849) && !r50.some((r) => r.id > 849), "Open Level replacements include high-tier sets; level 50 never");
+}
+
+// ── the second mon's arrival as evidence (arrivalEvidence) ─────────────────
+// The two cases worked by hand with the user (2026-12-10), Youngster Jaxon
+// (trainer 200, IVs 21).
+{
+  const jaxon = FRONTIER_TRAINERS.findIndex((t) => t.name === "JAXON");
+  ok(jaxon === 200 && N.fixedIvs(jaxon) === 21, "Jaxon is trainer 200, IVs 21");
+  const prior = [{ id: jaxon, p: 1 }];
+  const keys = (xs) => xs.map((x) => N.poolEntry(x.id).key).sort();
+  const names = (s) => s.split(",").map((x) => x.trim() + " 4").sort();
+  const snorlax = { types: ["Normal", "Normal"], ability: "Immunity", foresighted: false };
+  const salamence = { types: ["Dragon", "Flying"], ability: "Intimidate", foresighted: false };
+
+  // 1. Dugtrio 4 leads, Snorlax KOs it, Medicham 4 comes in.
+  {
+    const dist = N.teammateDist(prior, id("Dugtrio 4"));
+    const ev = N.arrivalEvidence(dist, snorlax, { types: ["Ground", "Ground"] }, [id("Medicham 4")]);
+    const kept = ev.thirds.filter((x) => x.p > 0), out = ev.thirds.filter((x) => x.p === 0);
+    ok(ev.thirds.length === 23, `Snorlax case: 23 possible thirds before the evidence (got ${ev.thirds.length})`);
+    ok(JSON.stringify(keys(kept)) === JSON.stringify(names("Dusclops, Dodrio, MR_MIME, Xatu, Clefable, Raichu, Vileplume, Victreebel, Shiftry, Ludicolo, Alakazam")),
+      `Snorlax case: the 11 kept (got ${keys(kept)})`);
+    ok(kept.every((x) => near(x.p, 1 / 11, 1e-9)), "Snorlax case: the 11 kept are equally likely (all ties on party order)");
+    const v = (k) => ev.verdict(id("Medicham 4"), id(k));
+    ok(v("Breloom 4").keep === "out" && v("Breloom 4").step === 1 && v("Breloom 4").third.seMoves.includes("Focus Punch"), "Breloom out: Focus Punch is super effective (step 1)");
+    ok(v("Skarmory 4").keep === "out" && JSON.stringify(v("Skarmory 4").third.seMoves) === '["Counter"]', "Skarmory out: Counter counts as super effective (step 1)");
+    const g = v("Glalie 4");
+    ok(g.keep === "out" && g.step === 2 && g.third.best.move === "Earthquake" && g.third.best.dmg === 4 && g.third.best.stab && g.second.best.dmg === 3,
+      "Glalie out: Earthquake 4 (x1.5 from the fainted Dugtrio's Ground type) beats Medicham's 3 (step 2)");
+    ok(v("Dusclops 4").keep === "half" && v("Dusclops 4").third.best.dmg === 3, "Dusclops: ties at 3, kept on party order");
+    ok(out.length === 12, `Snorlax case: 12 ruled out (got ${out.length})`);
+  }
+
+  // 2. Mr. Mime 4 leads, Salamence KOs it, Lanturn 4 comes in.
+  {
+    const dist = N.teammateDist(prior, id("MR_MIME 4"));
+    const ev = N.arrivalEvidence(dist, salamence, { types: ["Psychic", "Psychic"] }, [id("Lanturn 4")]);
+    const by = (keep) => ev.thirds.map((x) => N.poolEntry(x.id).key).filter((k) => ev.verdict(id("Lanturn 4"), id(k)).keep === keep).sort();
+    ok(ev.thirds.length === 20, `Salamence case: 20 possible thirds (got ${ev.thirds.length})`);
+    ok(JSON.stringify(by("out")) === JSON.stringify(names("Dugtrio, Marowak, Whiscash, Quagsire, Glalie, Hariyama")), `Salamence case: 6 out (got ${by("out")})`);
+    ok(JSON.stringify(by("half")) === JSON.stringify(names("Golem, Rhydon, Forretress")), `Salamence case: 3 halved (got ${by("half")})`);
+    ok(by("full").length === 11, "Salamence case: 11 at full weight");
+    const l = ev.verdict(id("Lanturn 4"), id("Glalie 4"));
+    ok(l.step === 1 && l.second.score === 5 && l.third.score === 10 && l.third.seMoves.includes("Ice Beam"), "Glalie out: scores 10 > Lanturn's 5 and has Ice Beam");
+    const sk = ev.verdict(id("Lanturn 4"), id("Skarmory 4"));
+    ok(sk.keep === "full" && sk.third.score === 2 && sk.third.seMoves.includes("Rock Slide"), "Skarmory kept: Rock Slide, but scores 2 < 5, so Lanturn is checked first");
+    ok(ev.verdict(id("Lanturn 4"), id("Breloom 4")).third.score === 40, "Breloom scores 40 (Flying x2 on Grass and Fighting) but has no super-effective move");
+    // A tie keeps exactly the draws with Lanturn earlier in the party. The two
+    // orders' draw odds differ a little (the species / item rules change how
+    // many sets are left for the second draw), so it is about half, not half.
+    // Every kept third is scaled by the same factor (1 / P(evidence)).
+    const full = ev.thirds.find((x) => N.poolEntry(x.id).key === "Clefable 4"), half = ev.thirds.find((x) => N.poolEntry(x.id).key === "Golem 4");
+    const scale = full.p / full.prior;
+    const lanturnFirst = dist.filter((d) => d.slots[0] === id("Lanturn 4") && d.slots[1] === id("Golem 4")).reduce((a, d) => a + d.p, 0);
+    const priorMass = dist.filter((d) => d.slots.includes(id("Lanturn 4"))).reduce((a, d) => a + d.p, 0);
+    ok(near(half.p, scale * lanturnFirst / priorMass, 1e-12) && half.p / half.prior > 0.4 * scale && half.p / half.prior < 0.6 * scale,
+      "a party-order tie keeps exactly the Lanturn-first draws (about half)");
+    ok(near(ev.thirds.reduce((a, x) => a + x.p, 0), 1) && near(ev.thirds.reduce((a, x) => a + x.prior, 0), 1), "thirds: p and prior each sum to 1");
+  }
+
+  // 3. An arrival that cannot happen: Fearow 4 leads, Salamence out, Vileplume 4 second.
+  {
+    const dist = N.teammateDist(prior, id("Fearow 4"));
+    let code = null;
+    try { N.arrivalEvidence(dist, salamence, { types: ["Normal", "Flying"] }, [id("Vileplume 4")]); } catch (e) { code = e.code; }
+    ok(code === "ARRIVAL_IMPOSSIBLE", "an impossible arrival throws ARRIVAL_IMPOSSIBLE");
+  }
+
+  // 4. explainPick's step agrees with mostSuitable's own on every pair a
+  //    few trainers can draw (both orders), for four of your mons.
+  {
+    const yous = [snorlax, salamence, { types: ["Water", "Water"], ability: "Pressure", foresighted: false }, { types: ["Steel", "Psychic"], ability: "Clear Body", foresighted: false }];
+    let n = 0, bad = 0;
+    for (let t = 200; t < 206; t++) {
+      const set = [...new Set(FRONTIER_TRAINERS[t].monSet.filter((m) => m <= 849))];
+      for (const lead of set.slice(0, 4)) {
+        const lt = SPECIES[N.poolEntry(lead).species].types, fainted = { types: [lt[0], lt[1] ?? lt[0]] };
+        for (const d of N.teammateDist([{ id: t, p: 1 }], lead)) for (const you of yous) {
+          const pick = N.mostSuitable(you, fainted, [null, { id: d.slots[0] }, { id: d.slots[1] }], 0);
+          const ex = N.explainPick(you, fainted, d.slots[0], d.slots[1]);
+          n++;
+          if ((pick.by === "typing") !== (ex.step === 1)) bad++;
+        }
+      }
+    }
+    ok(n > 10000 && bad === 0, `explainPick step = mostSuitable's on ${n} pairs (${bad} disagree)`);
+  }
+
+  // 5. makeNextIn: arrival changes only the third's odds; without it, as before.
+  {
+    const base = { lead: "Dugtrio 4", second: "Medicham 4", trainerId: jaxon };
+    const plain = N.makeNextIn(base), withEv = N.makeNextIn({ ...base, arrival: { you: snorlax } });
+    const r0 = plain.replacements(snorlax, { types: ["Ground", "Ground"] }), r1 = withEv.replacements(snorlax, { types: ["Ground", "Ground"] });
+    ok(r0.length === 23 && r1.length === 11, `replacements: 23 without the evidence, 11 with (got ${r0.length}, ${r1.length})`);
+    const ev = N.arrivalEvidence(N.teammateDist(prior, id("Dugtrio 4")), snorlax, { types: ["Ground", "Ground"] }, [id("Medicham 4")]);
+    ok(r0.every((x) => near(x.p, ev.thirds.find((t) => t.id === x.id && t.ivs === x.ivs).prior, 1e-12)), "the evidence-free odds = arrivalEvidence's prior");
+    ok(JSON.stringify(withEv.spec.arrival) === JSON.stringify({ you: snorlax }) && !("arrival" in plain.spec), "the spec carries arrival only when given");
+    ok(N.makeNextIn(withEv.spec).replacements(snorlax, { types: ["Ground", "Ground"] }).length === 11, "a rebuilt spec (as the workers do) keeps the evidence");
+    let code = null;
+    try { N.makeNextIn({ lead: "Fearow 4", second: "Vileplume 4", trainerId: jaxon, arrival: { you: salamence } }); } catch (e) { code = e.code; }
+    ok(code === "ARRIVAL_IMPOSSIBLE", "makeNextIn passes the impossible-arrival error on");
+  }
 }
 
 console.log(`test-next-in: ${pass}/${pass + fail}`);
