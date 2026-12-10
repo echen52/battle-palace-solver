@@ -567,6 +567,37 @@ fired -- (1) did the work. NOT done (user didn't pick): a switch at exact
 1.000 vs stay 0.99x still switches (136 turn 14; Wilson floor = branch
 lastmon-tiebreak).
 
+## Trainer box + the second mon's arrival (user, 2026-12-10)
+
+The user's question: does the opponent's choice of 2nd mon say anything about
+the 3rd? Yes -- after the lead FAINTS, GetMostSuitableMonToSwitchInto picks
+with no randomness, so every draw in which it would have sent the other
+teammate is ruled out (party-order ties keep the draws with the 2nd earlier:
+~half, not exactly -- the two orders' draw odds differ). Worked by hand with
+the user on Youngster Jaxon (trainer 200, IV 21): Snorlax vs Dugtrio 4 ->
+Medicham 4 (23 thirds -> 11; Breloom / Hariyama / Skarmory out on Fighting
+moves -- Counter counts, power 1 -- the Earthquake users out on 4 vs 3, x1.5
+from the FAINTED Dugtrio's type); Salamence vs Mr. Mime 4 -> Lanturn 4
+(6 out, 3 halved). Voluntary switches (ShouldSwitch) are NOT evidence.
+ENGINE (bef01af): next-in.js arrivalEvidence + explainPick (verdict from
+mostSuitable itself), makeNextIn spec.arrival { you, fainted? },
+ARRIVAL_IMPOSSIBLE. MEASURED (sim/arrival-measure.mjs, results/arrival/, 2000
+drawn late battles x 6 of your mons, 2 seeds agree): lead list 514 -> ~63
+sets, IV odds 83% -> certain; 3rd mon, page now vs trainer + evidence: odds on
+the true 3rd 2.3% -> 4.2%, sets listed 99 -> 35, top species right 10.6% ->
+14.3% (still very uncertain: shown as "could be", not a prediction); the 2nd's
+own set (trainer known) 53% -> 56%. The solve's scores move ~0.01 with the
+evidence (Jaxon case) -- inside the noise; how often the recommendation
+changes NOT measured.
+PAGE (62257ca): trainer box (Tower solver's; engine/trainer-classes.js +
+tools/gen-trainer-classes.mjs, regenerated identical) -> set list = trainer's
+sets, IV fixed, next-in trainerId. Facing their 2nd: "It came in" (after
+their 1st fainted / by a switch), "You had out" (default the mon out now),
+"Their last Pokemon could be" (species bars, sets inside; Ruled out (n) with
+reasons; ties on hover; "Which <2nd species> it is" when several sets).
+test-ui-logic 95, test-site-browser 51; mutations 6/6 ui-logic + 1/1 browser.
+NOT pushed (needs the user's OK).
+
 ## Side finding
 
 The live Palace Predictor (echen52.github.io/battle-palace-predictor) runs the
