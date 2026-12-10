@@ -10,7 +10,9 @@ import { buildPlayerMon } from "../engine/team.js";
 import { getOpponentConfig } from "../engine/opponent-adapter.js";
 import { FRONTIER_POOL } from "../engine/frontier-pool.js";
 import { FRONTIER_TRAINERS } from "../engine/frontier-trainers.js";
-import { trainerPrior, fixedIvs, makeNextIn, BRAIN_TEAMS } from "../engine/next-in.js";
+import { trainerPrior, fixedIvs, makeNextIn, arrivalEvidence, BRAIN_TEAMS } from "../engine/next-in.js";
+import { TRAINER_CLASS_NAMES } from "../engine/trainer-classes.js";
+import { SPECIES } from "../engine/species-data.js";
 import { lowHpCheck, palaceChoices, quickClawDraws, GROUP_NAMES } from "../engine/palace.js";
 import { rootActions } from "../engine/solve.js";
 import { chooseLever, tiedWithBest, tieBreak, trade, firstTurnStatsTeam } from "../engine/policy.js";
@@ -49,17 +51,33 @@ export function brainFor({ challenge, battle } = {}) {
   return challenge === 3 ? "Spenser Silver" : challenge === 6 ? "Spenser Gold" : null;
 }
 
+// ── the trainer ────────────────────────────────────────────────────────────
+// The trainers this challenge and battle can draw (GetRandomScaledFrontier
+// TrainerId's range, next-in.js trainerPrior), labelled as the game names them
+// before the battle: "Miriam (Cooltrainer)" -- name + class (as on the Tower
+// solver; name + class is unique in every bracket, test-ui-logic checks it).
+const titleCase = (s) => s.toLowerCase().replace(/(^|[ -])([a-z])/g, (_, a, b) => a + b.toUpperCase());
+export const trainerLabel = (id) => { const t = FRONTIER_TRAINERS[id]; return `${titleCase(t.name)} (${TRAINER_CLASS_NAMES[t.cls]})`; };
+export function trainerChoices({ challenge, battle } = {}) {
+  if (!challenge || !battle) return [];
+  return trainerPrior({ challenge, battle }).map(({ id }) => ({ id, label: trainerLabel(id) }))
+    .sort((a, b) => a.label.localeCompare(b.label));
+}
+// The trainer's drawable sets at this level (high tier only at Open Level).
+const trainerPool = (id, level) => FRONTIER_TRAINERS[id].monSet.filter((m) => isOpen(level) || m <= HIGH_TIER);
+
 // ── the opponent's set list ────────────────────────────────────────────────
-// The sets for the level mode (level 50: no high-tier sets), optionally only
-// those a trainer drawn for this challenge and battle can lead with. brain:
-// his three, in party order.
-export function setChoices({ challenge, battle, bracketOnly = true, brain = null, level = 50 } = {}) {
+// The sets for the level mode (level 50: no high-tier sets): a known
+// trainer's own pool; else optionally only those a trainer drawn for this
+// challenge and battle can lead with. brain: his three, in party order.
+export function setChoices({ challenge, battle, bracketOnly = true, brain = null, level = 50, trainerId = null } = {}) {
   if (brain) return [...BRAIN_TEAMS[brain]];
   const open = isOpen(level);
   let ids = null;
-  if (bracketOnly && challenge && battle) {
+  if (trainerId != null) ids = new Set(trainerPool(trainerId, level));
+  else if (bracketOnly && challenge && battle) {
     ids = new Set();
-    for (const { id } of trainerPrior({ challenge, battle })) for (const m of FRONTIER_TRAINERS[id].monSet) if (open || m <= HIGH_TIER) ids.add(m);
+    for (const { id } of trainerPrior({ challenge, battle })) for (const m of trainerPool(id, level)) ids.add(m);
   }
   // Integer index only: the pool also carries the 46 Frontier Brain sets and a
   // duplicate "Mr. Mime 1-4" (index null, from the retired list) beside the
@@ -74,10 +92,12 @@ export const setLabel = (key) => key.replace(/^MR_MIME /, "Mr. Mime ");
 
 // The trainer IV bands a lead can come with in this bracket, most likely
 // first: each trainer weighted by the chance it is drawn and leads with this
-// set (next-in.js teammateDist's own weighting).
-export function ivTierOdds(setKey, { challenge, battle, level = 50 } = {}) {
+// set (next-in.js teammateDist's own weighting). A known trainer: its one
+// value (GetFrontierTrainerFixedIvs).
+export function ivTierOdds(setKey, { challenge, battle, level = 50, trainerId = null } = {}) {
   const e = FRONTIER_POOL[setKey];
   if (e?.brain) return [{ iv: e.fixedIV, p: 1 }]; // a Brain's IVs are fixed
+  if (e && trainerId != null) return [{ iv: fixedIvs(trainerId), p: 1 }];
   if (!e || !challenge || !battle) return [];
   const by = new Map();
   for (const { id, p } of trainerPrior({ challenge, battle })) {
@@ -154,7 +174,15 @@ export function buildFight(form) {
     if (idx === 1 && i !== 0) throw new Error(`${who} always sends out ${FRONTIER_POOL[bt[0]].species} first`);
     if (idx > 1 && i === 0) throw new Error(`${FRONTIER_POOL[bt[0]].species} is ${who}'s first Pokémon, not his ${idx === 2 ? "2nd" : "3rd"}`);
   } else if (FRONTIER_POOL[form.opp.setKey]?.brain) throw new Error(`${form.opp.setKey} is a Frontier Brain set: pick the Brain battle`);
-  const opp = buildOpponent({ ...form.opp, level });
+  const trainerId = brain ? null : (form.run?.trainerId ?? null);
+  if (trainerId != null) {
+    const pool = trainerPool(trainerId, level);
+    for (const k of [form.opp.setKey, form.run.oppIndex === 2 ? form.run.leadKey : null]) {
+      if (k && !pool.includes(FRONTIER_POOL[k].index)) throw new Error(`${setLabel(k)} is not one of ${trainerLabel(trainerId)}'s sets`);
+    }
+  }
+  // A known trainer gives all its mons one IV value (GetFrontierTrainerFixedIvs).
+  const opp = buildOpponent({ ...form.opp, ivTier: trainerId != null ? fixedIvs(trainerId) : form.opp.ivTier, level });
   const oppReserves = Math.max(0, 3 - (form.run?.oppIndex ?? 1));
   const tbase = { team, opp, oppReserves };
   let s = teamStart(tbase, form.active);
@@ -236,14 +264,10 @@ export function buildFight(form) {
     makeNextIn(spec);
     nextInSpec = spec;
   } else if (run.challenge && run.battle) {
-    const spec = run.oppIndex === 2
-      ? { lead: run.leadKey, second: form.opp.setKey, challenge: run.challenge, battle: run.battle, ...lv }
-      : { lead: form.opp.setKey, challenge: run.challenge, battle: run.battle, ...lv };
     try {
-      if (run.oppIndex === 2 && !run.leadKey) throw new Error("enter their first Pokémon to estimate the last one");
-      makeNextIn(spec); // validates; the workers rebuild it from the spec
-      nextInSpec = spec;
-      if (run.oppIndex === 2) notes.push("Their last Pokémon is estimated from the first two (which one came in second is not used as evidence).");
+      const nx = nextInFor(form, team);
+      nextInSpec = nx.spec;
+      if (nx.note) notes.push(nx.note);
     } catch (e) {
       notes.push(`Not scoring their next Pokémon: ${e.message}.`);
     }
@@ -253,6 +277,172 @@ export function buildFight(form) {
   const actions = rootActions(s, tbase);
   const labels = actions.map((a) => (a === "stay" ? `Stay in (${team[form.active].species})` : `Switch to ${team[a.switchTo].species}`));
   return { tctx: { team, opp, oppReserves, nextInSpec }, start: mix, actions, labels, notes };
+}
+
+// ── their next / last Pokémon ──────────────────────────────────────────────
+// form.run.trainerId: the trainer picked (null = not known: every trainer of
+// the challenge and battle, weighted by the draw).
+// form.run.arrival (facing their 2nd): { how: "faint" | "switch", outIndex }
+//   how "faint": it came in because their 1st fainted -- GetMostSuitable's
+//   pick, so it is evidence about the last one (next-in.js arrivalEvidence).
+//   "switch": sent in by choice (ShouldSwitch's rules): no evidence used.
+//   outIndex: your mon out when their 1st fainted (null = the one out now).
+//   Foresight on your mon is taken as off (it only matters for a Ghost).
+// The teammate draw for a spec is cached by spec (bracket-wide it takes a
+// moment); only `dist` is shared between specs -- makeNextIn's other caches
+// are keyed without the arrival.
+const distMemo = new Map();
+function nextInCached(spec) {
+  const base = { ...spec, arrival: undefined };
+  const k = JSON.stringify(base);
+  let dist = distMemo.get(k);
+  if (!dist) {
+    dist = makeNextIn(base).dist;
+    if (distMemo.size > 50) distMemo.clear();
+    distMemo.set(k, dist);
+  }
+  return makeNextIn(spec, { dist });
+}
+const KEY_OF_ID = new Map(Object.entries(FRONTIER_POOL).filter(([, e]) => Number.isInteger(e.index)).map(([k, e]) => [e.index, k]));
+const keyOfId = (id) => KEY_OF_ID.get(id);
+// Without evidence: the draw's own odds of each (third, IVs) and of each
+// second set, given that the second is one of secondIds (both slot orders).
+function priorOdds(dist, secondIds) {
+  const want = new Set(secondIds), thirds = new Map(), seconds = new Map();
+  let total = 0;
+  for (const d of dist) for (const i of [0, 1]) {
+    if (!want.has(d.slots[i])) continue;
+    total += d.p;
+    const k = `${d.slots[1 - i]}|${d.ivs}`;
+    if (!thirds.has(k)) thirds.set(k, { id: d.slots[1 - i], ivs: d.ivs, prior: 0 });
+    thirds.get(k).prior += d.p;
+    seconds.set(d.slots[i], (seconds.get(d.slots[i]) ?? 0) + d.p);
+  }
+  return { thirds: [...thirds.values()].map((x) => ({ ...x, p: x.prior / total, prior: x.prior / total })),
+    seconds: [...seconds].map(([id, q]) => ({ id, p: q / total, prior: q / total })) };
+}
+const battleTypes = (m) => [m.types[0], m.types[1] ?? m.types[0]];
+function arrivalOf(form, team) {
+  const a = form.run?.arrival;
+  if (!a || a.how !== "faint") return null;
+  const i = a.outIndex ?? form.active;
+  if (!team[i]) throw new Error(`no team member ${i + 1}`);
+  return { i, you: { types: battleTypes(team[i]), ability: team[i].ability, foresighted: false } };
+}
+// The next-in spec for buildFight (not for a Brain), with the note to show.
+function nextInFor(form, team) {
+  const run = form.run, level = run.level ?? 50;
+  const lv = isOpen(level) ? { level } : {};
+  const tr = run.trainerId != null ? { trainerId: run.trainerId } : {};
+  if (run.oppIndex !== 2) {
+    const spec = { lead: form.opp.setKey, challenge: run.challenge, battle: run.battle, ...tr, ...lv };
+    nextInCached(spec);
+    return { spec, note: null };
+  }
+  if (!run.leadKey) throw new Error("enter their first Pokémon to estimate the last one");
+  const base = { lead: run.leadKey, second: form.opp.setKey, challenge: run.challenge, battle: run.battle, ...tr, ...lv };
+  nextInCached(base);
+  const ar = arrivalOf(form, team);
+  const sp = FRONTIER_POOL[form.opp.setKey].species;
+  if (!ar) {
+    return { spec: base, note: run.arrival?.how === "switch"
+      ? `Their last Pokémon is estimated from the first two (${sp} was switched in by choice, so when it came in says nothing more).`
+      : "Their last Pokémon is estimated from the first two." };
+  }
+  const spec = { ...base, arrival: { you: ar.you } };
+  try {
+    nextInCached(spec);
+  } catch (e) {
+    if (e.code !== "ARRIVAL_IMPOSSIBLE") throw e;
+    return { spec: base, note: `The AI would not send ${setLabel(form.opp.setKey)} in after their ${FRONTIER_POOL[run.leadKey].species} fainted with your ${team[ar.i].species} out, whatever their last one is -- check who was out, the sets, and that it did not come in by a switch. Estimated without it.` };
+  }
+  return { spec, note: `Their last Pokémon is estimated from the first two and from ${sp} coming in after their ${FRONTIER_POOL[run.leadKey].species} fainted with your ${team[ar.i].species} out.` };
+}
+
+// The "could be" list facing their 2nd: their last Pokémon's odds by species
+// (sets inside), the sets the arrival rules out or halves with the reason,
+// and -- when the 2nd's species has several sets it could be -- the odds of
+// each of them (the same evidence, over every set of that species).
+// Returns null when there is nothing to list (not facing a Frontier 2nd).
+export function lastMonView(form) {
+  const run = form.run ?? {};
+  if (run.oppIndex !== 2 || run.brain || !run.leadKey || !form.opp?.setKey || !(run.challenge && run.battle)) return null;
+  const level = run.level ?? 50;
+  const team = form.team.map((cfg) => buildPlayerMon({ ...cfg, level }));
+  const lv = isOpen(level) ? { level } : {};
+  const tr = run.trainerId != null ? { trainerId: run.trainerId } : {};
+  const base = { lead: run.leadKey, second: form.opp.setKey, challenge: run.challenge, battle: run.battle, ...tr, ...lv };
+  const { dist } = nextInCached(base);
+  const ar = arrivalOf(form, team);
+  const lead = FRONTIER_POOL[run.leadKey], second = FRONTIER_POOL[form.opp.setKey];
+  const fainted = { types: battleTypes(SPECIES[lead.species]) };
+  const label = (id) => setLabel(keyOfId(id));
+  const yourName = ar ? team[ar.i].species : null;
+
+  let ev = null, impossible = false;
+  if (ar) {
+    try { ev = arrivalEvidence(dist, ar.you, fainted, [second.index]); } catch (e) { if (e.code !== "ARRIVAL_IMPOSSIBLE") throw e; impossible = true; }
+  }
+  if (!ev) ev = priorOdds(dist, [second.index]);
+  const used = ar && !impossible;
+  const odds = (x) => (used ? x.p : x.prior);
+
+  // by species, sets inside, IVs summed
+  const bySet = new Map();
+  for (const x of ev.thirds) bySet.set(x.id, (bySet.get(x.id) ?? 0) + odds(x));
+  const bySp = new Map();
+  for (const [id, p] of bySet) {
+    if (p <= 0) continue;
+    const sp = FRONTIER_POOL[keyOfId(id)].species;
+    if (!bySp.has(sp)) bySp.set(sp, { species: sp, p: 0, sets: [] });
+    const g = bySp.get(sp); g.p += p; g.sets.push({ key: keyOfId(id), label: label(id), p });
+  }
+  const thirds = [...bySp.values()].sort((a, b) => b.p - a.p);
+  for (const g of thirds) g.sets.sort((a, b) => b.p - a.p);
+
+  // ruled out / halved, with the reason in words
+  const ruledOut = [], halved = [];
+  if (used) {
+    const seen = new Set();
+    for (const x of ev.thirds) {
+      if (seen.has(x.id)) continue; seen.add(x.id);
+      const v = ev.verdict(second.index, x.id);
+      if (v.keep === "out") ruledOut.push({ key: keyOfId(x.id), label: label(x.id), reason: reasonText(v, { lead: lead.species, you: yourName, out: true }) });
+      else if (v.keep === "half") halved.push({ key: keyOfId(x.id), label: label(x.id), reason: reasonText(v, { lead: lead.species, you: yourName, out: false }) });
+    }
+    ruledOut.sort((a, b) => a.label.localeCompare(b.label, undefined, { numeric: true }));
+    halved.sort((a, b) => a.label.localeCompare(b.label, undefined, { numeric: true }));
+  }
+
+  // the 2nd's own set: every set of its species the draw allows beside the lead
+  let secondSets = null;
+  const sameSp = [...new Set(dist.flatMap((d) => d.slots))].filter((id) => FRONTIER_POOL[keyOfId(id)].species === second.species);
+  if (sameSp.length > 1) {
+    let es = null;
+    if (used) { try { es = arrivalEvidence(dist, ar.you, fainted, sameSp); } catch (e) { if (e.code !== "ARRIVAL_IMPOSSIBLE") throw e; } }
+    if (!es) es = priorOdds(dist, sameSp);
+    secondSets = es.seconds.map((x) => ({ key: keyOfId(x.id), label: label(x.id), p: x.p, prior: x.prior }))
+      .sort((a, b) => b.p - a.p);
+  }
+  return { thirds, ruledOut, halved, secondSets, usedEvidence: !!used, impossible, total: bySet.size };
+}
+
+// Why the arrival rules a third out (out: true) or leaves it to party order.
+// v = arrivalEvidence's verdict: v.second / v.third = { key, score, seMoves, best }.
+function reasonText(v, { lead, you, out }) {
+  const s = v.second, t = v.third, sName = setLabel(s.key);
+  if (!out) {
+    return v.step === 1
+      ? `ties with ${sName}: your ${you}'s types hit both for ${t.score} and both have a super-effective move -- party order decides`
+      : `ties with ${sName}: best move scores ${t.best.dmg} for both -- party order decides`;
+  }
+  if (v.step === 1) {
+    // a power-1 move (Counter, ...) passes the AI's check without dealing typed damage
+    const mv = t.seMoves.map((m) => (L.MOVES[m].power === 1 ? `${m} (the AI counts it)` : m)).join(" / ");
+    if (!s.seMoves.length) return `has ${mv}, super effective on your ${you} -- ${sName} has no such move, so it would have come in instead`;
+    return `your ${you}'s types hit it harder (${t.score} vs ${s.score}) and it has ${mv}, so it is checked first and would have come in`;
+  }
+  return `its ${t.best.move} scores ${t.best.dmg} vs ${sName}'s best ${s.best.dmg}${t.best.stab ? ` (x1.5: same type as the fainted ${lead})` : ""}, so it would have come in`;
 }
 
 // ── your mon fainted: who goes in ──────────────────────────────────────────

@@ -79,6 +79,10 @@
       <label for="battle" class="inline-label">Battle</label>
       <select id="battle" class="trigger"></select>
     </div>
+    <div class="field-row" id="trainerRow">
+      <label for="trainer" title="The trainer's name and class, as the game shows them before the battle. Their Pokémon come from that trainer's own sets, all with one IV value. Leave empty to average over every trainer this battle can draw.">Trainer</label>
+      <div class="combo-wrap"><input type="text" id="trainer" class="trigger combo-input" placeholder="Any (type a name)" autocomplete="off" /><div class="combo-list" id="trainerList"></div></div>
+    </div>
     <div class="field-row">
       <label>Their Pokémon</label>
       <span class="seg">
@@ -99,6 +103,18 @@
       <label for="leadSet" title="Their first Pokémon: with it, the last one they can send is narrowed down.">Their 1st was</label>
       <div class="combo-wrap"><input type="text" id="leadSet" class="trigger combo-input" placeholder="Type to search sets…" autocomplete="off" /><div class="combo-list" id="leadSetList"></div></div>
     </div>
+    <div class="field-row" id="arrivalRow" hidden>
+      <label for="arrivalHow" title="After their 1st fainted, the AI picks the replacement by fixed rules, so which one came in tells you about the one left. A switch by choice follows other rules and tells nothing here.">It came in</label>
+      <select id="arrivalHow" class="trigger">
+        <option value="faint">after their 1st fainted</option>
+        <option value="switch">by a switch</option>
+      </select>
+    </div>
+    <div class="field-row" id="arrivalOutRow" hidden>
+      <label for="arrivalOut" title="Your Pokémon out at the moment their 1st fainted: the AI picks the replacement against its types.">You had out</label>
+      <select id="arrivalOut" class="trigger"></select>
+    </div>
+    <div id="lastMonBox" class="last-mon" hidden></div>
 
     <h3>Field</h3>
     <div class="field-row">

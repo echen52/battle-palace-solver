@@ -201,6 +201,52 @@ try {
   ok(/only appears at Level 100/.test(await page.textContent("#notes")), "back to Level 50: Dragonite 5 is refused, with the reason");
   ok(errors.length === 0, `Level 100 ran with no error (${errors.join("; ")})`);
 
+  // 2026-12-10: the trainer box and the second mon's arrival (the Jaxon
+  // case worked by hand: Dugtrio 4 led, Snorlax KO'd it, Medicham 4 came in).
+  {
+    const SNOR = fs.readFileSync(path.join(ROOT, "teams/snorlax-sub/Salamence-Suicune(Lum)-Snorlax(Sub,Lefties).txt"), "utf8");
+    await page.fill("#teamText", SNOR); await page.click("#parseTeam"); await page.waitForTimeout(300);
+    await page.selectOption("#challenge", "8"); await page.selectOption("#battle", "1"); await page.waitForTimeout(300);
+    const pickIn = async (sel, text) => { await page.click(sel); await page.keyboard.type(text); await page.keyboard.press("Enter"); await page.waitForTimeout(400); };
+    await page.click("#trainer");
+    ok(await page.locator("#trainerList .combo-item").count() === 100, "the trainer list has challenge 8+'s 100 trainers");
+    await page.keyboard.type("jaxon"); await page.keyboard.press("Enter"); await page.waitForTimeout(400);
+    ok(await page.inputValue("#trainer") === "Jaxon (Youngster)" && await page.locator("#bracketRow").isHidden(), "Jaxon picked; the bracket tick-box hides");
+    await page.click("#oppSet");
+    ok(await page.locator("#oppSetList .combo-item").count() === U.setChoices({ challenge: 8, battle: 1, trainerId: 200 }).length, "the set list is Jaxon's own sets");
+    await page.keyboard.press("Escape");
+    await page.click('label[for="oppIdx2"]'); await page.waitForTimeout(300);
+    ok(await page.locator("#arrivalRow").isVisible() && await page.locator("#arrivalOutRow").isVisible(), "facing their 2nd: 'It came in' and 'You had out' shown");
+    await pickIn("#leadSet", "dugtrio 4");
+    await pickIn("#oppSet", "medicham 4");
+    await page.check("#out-2"); await page.waitForTimeout(300); await page.click("h1"); await page.waitForTimeout(500);
+    ok((await page.textContent("#oppIv")).trim() === "21 (this trainer's)", "IVs: the trainer's one value");
+    const bars = await page.$$eval("#lastMonBox .cb-row", (rows) => rows.map((r) => r.querySelector("span").textContent));
+    ok(bars.length === 11 && bars.includes("Dusclops") && !bars.includes("Glalie"), `could-be list: 11 species, Glalie not among them (${bars.join(", ")})`);
+    ok(/Ruled out \(12\)/.test(await page.textContent("#lastMonBox")) && /Counter \(the AI counts it\)/.test(await page.textContent("#lastMonBox")), "ruled out (12), Skarmory's Counter reason");
+    // the page's solve carries the evidence into its workers: it agrees with Node
+    const formA = { ...form, team: U.parseTeam(SNOR), active: 2, mons: U.parseTeam(SNOR).map(() => form.mons[0]),
+      opp: { ...form.opp, setKey: "Medicham 4", ability: "Pure Power", ivTier: 21, gender: null },
+      run: { challenge: 8, battle: 1, oppIndex: 2, leadKey: "Dugtrio 4", trainerId: 200, arrival: { how: "faint", outIndex: null }, level: 50 } };
+    const fightA = U.buildFight(formA);
+    ok(fightA.tctx.nextInSpec.arrival && fightA.tctx.nextInSpec.trainerId === 200, "Node position carries the arrival and the trainer");
+    await page.selectOption("#budget", "10000");
+    await page.click("#solveBtn");
+    await page.waitForFunction(() => /playouts · /.test(document.getElementById("progress").textContent) && !document.getElementById("solveBtn").disabled, null, { timeout: 120000 });
+    const rowsA = await page.$$eval("#optionsTable tbody tr", (trs) => trs.map((tr) => [...tr.children].map((td) => td.textContent.trim())));
+    const nodeA = U.resultRows((await MP.solveFight({ ...fightA.tctx, nextIn: N.makeNextIn(fightA.tctx.nextInSpec) }, fightA.start, { budgetMs: 10000 })).levers, fightA.labels);
+    ok(rowsA.length === nodeA.length && nodeA.every((nr) => { const pr = rowsA.find((r) => r[0].includes(nr.label)); return pr && Math.abs(pageScore(pr) - nr.score) <= pageMargin(pr) + nr.margin + 0.002; }),
+      `with the evidence, the page's solve agrees with Node (page ${rowsA.map((r) => `${r[0]} ${r[1]}`).join(" | ")}; node ${nodeA.map((r) => `${r.label} ${r.score.toFixed(3)}±${r.margin.toFixed(3)}`).join(" | ")})`);
+    await page.selectOption("#arrivalHow", "switch"); await page.waitForTimeout(500);
+    ok(await page.locator("#arrivalOutRow").isHidden() && !/Ruled out/.test(await page.textContent("#lastMonBox")) && /switched in by choice/.test(await page.textContent("#notes")), "'by a switch': no 'You had out', nothing ruled out, the note says why");
+    await page.selectOption("#arrivalHow", "faint");
+    await page.click("#trainer"); await page.keyboard.press("Control+A"); await page.keyboard.press("Delete"); await page.click("h1"); await page.waitForTimeout(500);
+    ok(await page.inputValue("#trainer") === "" && await page.locator("#bracketRow").isVisible(), "trainer cleared: back to the whole challenge");
+    await page.click('label[for="oppIdx1"]'); await page.waitForTimeout(300);
+    ok(await page.locator("#lastMonBox").isHidden() && await page.locator("#arrivalRow").isHidden(), "facing their 1st: no list, no arrival inputs");
+    ok(errors.length === 0, `trainer + arrival ran with no error (${errors.join("; ")})`);
+  }
+
   // A saved team survives a reload.
   await page.fill("#teamName", "test team");
   await page.click("#saveTeam");

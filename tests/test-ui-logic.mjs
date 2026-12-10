@@ -212,5 +212,57 @@ const st = (form) => U.buildFight(form).start[0].state;
   ok(throws(() => U.buildFight(base({ run: { challenge: 8, battle: 1, oppIndex: 1, level: 70 } })), /50 or 100/), "only 50 or 100");
 }
 
+// ── the trainer box and the second mon's arrival (2026-12-10) ──────────────
+{
+  const { FRONTIER_TRAINERS } = await import(pathToFileURL(path.join(here, "../engine/frontier-trainers.js")).href);
+  const { FRONTIER_POOL } = await import(pathToFileURL(path.join(here, "../engine/frontier-pool.js")).href);
+  // trainer labels: name + class, unique in every bracket (the page maps label -> id)
+  let dupes = 0;
+  for (let c = 1; c <= 8; c++) for (let b = 1; b <= 7; b++) {
+    const ls = U.trainerChoices({ challenge: c, battle: b }).map((t) => t.label);
+    if (new Set(ls).size !== ls.length) dupes++;
+  }
+  ok(dupes === 0, "trainer labels are unique in every challenge / battle");
+  ok(U.trainerLabel(200) === "Jaxon (Youngster)" && U.trainerChoices({ challenge: 8, battle: 1 }).length === 100, "Jaxon (Youngster); 100 trainers at 8+");
+  // set list and IVs from a known trainer
+  const pool = new Set(FRONTIER_TRAINERS[200].monSet.filter((m) => m <= 849));
+  const listed = U.setChoices({ challenge: 8, battle: 1, trainerId: 200 });
+  ok(listed.length === pool.size && listed.every((k) => pool.has(FRONTIER_POOL[k].index)), `set list = Jaxon's own ${pool.size} sets`);
+  ok(JSON.stringify(U.ivTierOdds("Dugtrio 4", { challenge: 8, battle: 1, trainerId: 200 })) === '[{"iv":21,"p":1}]', "a known trainer: its one IV value");
+
+  const snorTeam = U.parseTeam(fs.readFileSync(path.join(here, "../teams/snorlax-sub/Salamence-Suicune(Lum)-Snorlax(Sub,Lefties).txt"), "utf8"));
+  const f2 = (run, opp = {}) => base({ team: snorTeam, active: 2, mons: snorTeam.map(() => mon()),
+    opp: { ...base().opp, setKey: "Medicham 4", ability: "Pure Power", ivTier: 31, ...opp },
+    run: { challenge: 8, battle: 1, oppIndex: 2, leadKey: "Dugtrio 4", trainerId: 200, arrival: { how: "faint", outIndex: null }, ...run } });
+  const fa = U.buildFight(f2({}));
+  ok(fa.tctx.nextInSpec.trainerId === 200 && JSON.stringify(fa.tctx.nextInSpec.arrival) === JSON.stringify({ you: { types: ["Normal", "Normal"], ability: "Immunity", foresighted: false } }),
+    `spec carries the trainer and your Snorlax's types (got ${JSON.stringify(fa.tctx.nextInSpec.arrival)})`);
+  ok(fa.tctx.opp.stats.hp === U.buildOpponent({ setKey: "Medicham 4", ability: "Pure Power", ivTier: 21 }).stats.hp, "the opponent is built at the trainer's IV (21), not the IV box's 31");
+  ok(/with your Snorlax out/.test(fa.notes.join()), "the note names the mon out at the KO");
+  const fo = U.buildFight(f2({ arrival: { how: "faint", outIndex: 0 } }));
+  ok(fo.tctx.nextInSpec.arrival.you.types.join() === "Dragon,Flying", "'You had out' picks another team member (Salamence)");
+  const fs_ = U.buildFight(f2({ arrival: { how: "switch", outIndex: null } }));
+  ok(!("arrival" in fs_.tctx.nextInSpec) && /switched in by choice/.test(fs_.notes.join()), "came in by a switch: no evidence, and the note says so");
+  ok(throws(() => U.buildFight(f2({}, { setKey: "Salamence 1", ability: "Intimidate" })), /not one of Jaxon/), "a set the trainer cannot have is refused");
+  const fi = U.buildFight(f2({ leadKey: "Fearow 4", arrival: { how: "faint", outIndex: 0 } }, { setKey: "Vileplume 4", ability: "Chlorophyll" }));
+  ok(!("arrival" in fi.tctx.nextInSpec) && /would not send Vileplume 4/.test(fi.notes.join()), "an arrival that cannot happen: estimated without it, the note says why");
+
+  // the "could be" list: the Snorlax case worked by hand
+  const v = U.lastMonView(f2({}));
+  ok(v.usedEvidence && v.thirds.length === 11 && v.total === 23 && v.ruledOut.length === 12, `11 species left, 12 sets out of 23 (got ${v.thirds.length}, ${v.ruledOut.length}, ${v.total})`);
+  ok(Math.abs(v.thirds.reduce((a, g) => a + g.p, 0) - 1) < 1e-9, "the list sums to 1");
+  const why = (k) => v.ruledOut.find((r) => r.key === k)?.reason ?? "";
+  ok(/Counter \(the AI counts it\)/.test(why("Skarmory 4")) && /Earthquake scores 4 vs Medicham 4's best 3 \(x1.5: same type as the fainted Dugtrio\)/.test(why("Glalie 4")) && /Focus Punch/.test(why("Breloom 4")),
+    "reasons: Counter, Earthquake with the fainted Dugtrio's bonus, Focus Punch");
+  ok(v.halved.length === 11 && /party order decides/.test(v.halved[0].reason), "the 11 left all tie with Medicham on party order");
+  const vs = U.lastMonView(f2({ arrival: { how: "switch" } }));
+  ok(!vs.usedEvidence && vs.thirds.reduce((a, g) => a + g.sets.length, 0) === 23 && vs.ruledOut.length === 0, "by a switch: all 23 sets, none ruled out");
+  // the Salamence case without the trainer: the 2nd's own sets get odds
+  const vl = U.lastMonView(f2({ trainerId: null, leadKey: "MR_MIME 4", arrival: { how: "faint", outIndex: 0 } }, { setKey: "Lanturn 4", ability: "Volt Absorb" }));
+  ok(vl.secondSets?.length >= 2 && vl.secondSets[0].key === "Lanturn 4" && Math.abs(vl.secondSets.reduce((a, x) => a + x.p, 0) - 1) < 1e-9, "which Lanturn: odds over its sets, summing to 1");
+  ok(vl.ruledOut.some((r) => r.key === "Glalie 4" && /checked first/.test(r.reason)), "Glalie 4 out: Salamence hits it harder and it has Ice Beam");
+  ok(U.lastMonView({ ...f2({}), run: { ...f2({}).run, oppIndex: 1 } }) === null, "facing their 1st: no list");
+}
+
 console.log(`test-ui-logic: ${pass}/${pass + fail}`);
 process.exit(fail ? 1 : 0);

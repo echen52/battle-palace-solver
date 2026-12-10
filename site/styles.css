@@ -124,3 +124,14 @@ textarea { width: 100%; resize: vertical; min-height: 130px; }
 .choice-bars .cb-name span { position: relative; z-index: 1; }
 .choice-bars .cb-p { text-align: right; color: var(--muted); }
 #savedTeams { flex: 1; min-width: 0; }
+
+/* facing their 2nd: who the last one could be */
+.last-mon { border: 1px solid var(--border); border-radius: 4px; background: var(--bg); padding: 9px 11px; margin: 4px 0 10px; font-size: 13px; }
+.last-mon .lm-title { color: var(--accent); margin-bottom: 6px; }
+.last-mon .lm-sub { color: var(--muted); font-size: 12px; margin: 2px 0 6px; line-height: 1.5; }
+.last-mon details { margin-top: 6px; }
+.last-mon summary { cursor: pointer; color: var(--muted); font-size: 12px; }
+.last-mon summary:hover { color: var(--accent); }
+.last-mon .lm-out { margin: 5px 0 0 0; list-style: none; }
+.last-mon .lm-out li { color: var(--muted); font-size: 12px; line-height: 1.45; margin-bottom: 4px; }
+.last-mon .lm-out li b { color: var(--text); font-weight: normal; }

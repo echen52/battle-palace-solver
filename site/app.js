@@ -2,7 +2,7 @@
 // The page's DOM wiring. All battle logic is in ui-logic.js (pure) and the
 // engine; the solve runs in Web Workers (solver.js).
 
-import { parseTeam, setChoices, setLabel, ivTierOdds, buildOpponent, buildFight, turnChoices, resultRows, verdict, pct, STAGE_KEYS, brainFor, genderOf, buildSendIn, decideSendIn } from "./ui-logic.js";
+import { parseTeam, setChoices, setLabel, ivTierOdds, buildOpponent, buildFight, turnChoices, resultRows, verdict, pct, STAGE_KEYS, brainFor, genderOf, buildSendIn, decideSendIn, trainerChoices, lastMonView } from "./ui-logic.js";
 import { solveInBrowser } from "./solver.js";
 import { FRONTIER_POOL } from "../engine/frontier-pool.js";
 import { palaceMoveGroup, GROUP_NAMES } from "../engine/palace.js";
@@ -18,6 +18,8 @@ let monState = [];        // per team member: { hpPct, status, toxicTurns, sleep
 let active = 0;
 let solving = null;       // AbortController while a solve runs
 const labelToKey = new Map();
+const trainerByLabel = new Map(); // "Jaxon (Youngster)" -> trainer id
+let trainerLabels = [];
 
 // ── small builders ─────────────────────────────────────────────────────────
 const opt = (v, t, sel = false) => `<option value="${v}"${sel ? " selected" : ""}>${t}</option>`;
@@ -93,6 +95,9 @@ function renderTeam() {
   });
   $("activeBlock").hidden = false;
   $("activeName").textContent = teamCfgs[active].species;
+  const prevOut = $("arrivalOut").value;
+  $("arrivalOut").innerHTML = opt("", `the one out now (${teamCfgs[active].species})`) +
+    teamCfgs.map((c, i) => opt(i, c.species, String(i) === prevOut)).join("");
 }
 function readMons() {
   return teamCfgs.map((_, i) => ({
@@ -107,13 +112,26 @@ function readMons() {
 // ── the opponent ───────────────────────────────────────────────────────────
 const levelNow = () => Number(document.querySelector('input[name="level"]:checked').value);
 function runInputs() {
+  const brain = $("brain").value || null;
   return { challenge: Number($("challenge").value), battle: Number($("battle").value),
-    oppIndex: Number(document.querySelector('input[name="oppIndex"]:checked').value), brain: $("brain").value || null, level: levelNow() };
+    oppIndex: Number(document.querySelector('input[name="oppIndex"]:checked').value), brain, level: levelNow(),
+    trainerId: brain ? null : trainerByLabel.get($("trainer").value.trim()) ?? null,
+    arrival: { how: $("arrivalHow").value, outIndex: $("arrivalOut").value === "" ? null : Number($("arrivalOut").value) } };
+}
+// The trainers this battle can draw; a picked one no longer among them is cleared.
+function refreshTrainerList() {
+  const { challenge, battle, brain } = runInputs();
+  const ts = trainerChoices({ challenge, battle });
+  trainerByLabel.clear();
+  for (const t of ts) trainerByLabel.set(t.label, t.id);
+  trainerLabels = ts.map((t) => t.label);
+  $("trainerRow").hidden = !!brain;
+  if ($("trainer").value && !trainerByLabel.has($("trainer").value.trim())) combos.trainer.set("");
 }
 function refreshSetList() {
-  const { challenge, battle, brain, level } = runInputs();
-  const keys = setChoices({ challenge, battle, bracketOnly: $("bracketOnly").checked, brain, level });
-  $("bracketRow").hidden = !!brain;
+  const { challenge, battle, brain, level, trainerId } = runInputs();
+  const keys = setChoices({ challenge, battle, bracketOnly: $("bracketOnly").checked, brain, level, trainerId });
+  $("bracketRow").hidden = !!brain || trainerId != null;
   labelToKey.clear();
   setLabels = keys.map((k) => { labelToKey.set(setLabel(k), k); return setLabel(k); });
   // keep every set resolvable by name even when filtered out of the list
@@ -127,13 +145,21 @@ const combos = {};
 // becomes his three; the set box gets his lead when you face their 1st, and is
 // cleared when it holds a set that no longer fits (his lead as 2nd/3rd, or a
 // Brain set once the Brain is off).
+// A known trainer narrows the list the same way: a set (or their 1st) outside
+// that trainer's sets is cleared.
 function brainChanged() {
-  const { brain, oppIndex } = runInputs();
+  const { brain, oppIndex, trainerId } = runInputs();
   refreshSetList();
   const cur = keyOf($("oppSet").value);
   if (brain && oppIndex === 1) combos.oppSet.set(setLabels[0]); // his lead is always slot 0
   else if (cur && (brain ? setLabels.indexOf(setLabel(cur)) < 1 : FRONTIER_POOL[cur].brain)) combos.oppSet.set("");
-  $("leadRow").hidden = oppIndex !== 2 || !!brain;
+  else if (cur && trainerId != null && !setLabels.includes(setLabel(cur))) combos.oppSet.set("");
+  const lead = keyOf($("leadSet").value);
+  if (lead && trainerId != null && !setLabels.includes(setLabel(lead))) combos.leadSet.set("");
+  const second = oppIndex === 2 && !brain;
+  $("leadRow").hidden = !second;
+  $("arrivalRow").hidden = !second;
+  $("arrivalOutRow").hidden = !second || $("arrivalHow").value !== "faint";
   renderOppSet();
 }
 
@@ -143,7 +169,7 @@ function brainChanged() {
 // closes. Picking fires a real
 // "change" on the input, so the usual listeners run; leaving with text that
 // is not a set puts back the last set picked.
-function setupCombo(inputId, listId) {
+function setupCombo(inputId, listId, { allowEmpty = false, source = () => setLabels, valid = keyOf } = {}) {
   const input = $(inputId), list = $(listId);
   let hi = -1, last = input.value;
   combos[inputId] = { set: (v) => { input.value = v; last = v; } }; // set from code, no "change"
@@ -152,8 +178,9 @@ function setupCombo(inputId, listId) {
   const mark = (items) => { items.forEach((el, i) => el.classList.toggle("hi", i === hi)); if (hi >= 0) items[hi].scrollIntoView({ block: "nearest" }); };
   function render(all) {
     const q = all ? "" : input.value.trim().toLowerCase();
-    const starts = setLabels.filter((o) => o.toLowerCase().startsWith(q));
-    const rest = q ? setLabels.filter((o) => !o.toLowerCase().startsWith(q) && o.toLowerCase().includes(q)) : [];
+    const all_ = source();
+    const starts = all_.filter((o) => o.toLowerCase().startsWith(q));
+    const rest = q ? all_.filter((o) => !o.toLowerCase().startsWith(q) && o.toLowerCase().includes(q)) : [];
     const matches = starts.concat(rest);
     hi = -1;
     list.innerHTML = matches.length ? matches.map((o) => `<div class="combo-item${o === last ? " cur" : ""}" data-value="${o}">${o}</div>`).join("")
@@ -174,7 +201,8 @@ function setupCombo(inputId, listId) {
   });
   input.addEventListener("blur", () => setTimeout(() => {
     close();
-    if (input.value !== last && !keyOf(input.value)) { input.value = last; input.dispatchEvent(new Event("change", { bubbles: true })); }
+    if (allowEmpty && input.value.trim() === "") { if (last !== "") { last = ""; input.value = ""; input.dispatchEvent(new Event("change", { bubbles: true })); } return; }
+    if (input.value !== last && !valid(input.value)) { input.value = last; input.dispatchEvent(new Event("change", { bubbles: true })); }
     else last = input.value;
   }, 150));
 }
@@ -192,6 +220,7 @@ function renderOppSet() {
   const odds = ivTierOdds(key, runInputs());
   const prevIv = $("oppIv").value;
   if (e.brain) { $("oppIv").innerHTML = opt(e.fixedIV, `${e.fixedIV} (fixed: Frontier Brain)`, true); return; }
+  if (runInputs().trainerId != null) { $("oppIv").innerHTML = opt(odds[0].iv, `${odds[0].iv} (this trainer's)`, true); return; }
   const tiers = odds.length ? odds : (e.ivTiers ?? [31]).map((iv) => ({ iv, p: null }));
   $("oppIv").innerHTML = tiers.map((t, i) => opt(t.iv, `${t.iv}${t.p != null ? ` (${pct(t.p)}${i === 0 ? ", most likely" : ""})` : ""}`, String(t.iv) === prevIv)).join("");
 }
@@ -235,6 +264,7 @@ function refresh() {
       const o = buildOpponent({ setKey: key, ability: $("oppAbility").value || null, ivTier: Number($("oppIv").value) || 31, gender: $("oppGender").value || null, level: levelNow() });
       $("oppHpAbs").textContent = `${Math.round(((Number($("oppHp").value) || 100) / 100) * o.stats.hp)}/${o.stats.hp}`;
     }
+    renderLastMon();
     if ($("youFainted").checked) {
       const c = buildSendIn(readForm());
       fight = null;
@@ -253,6 +283,33 @@ function refresh() {
     $("youChoices").innerHTML = ""; $("oppChoices").innerHTML = "";
     $("notes").textContent = e.message;
   }
+}
+
+// Facing their 2nd: who the last one could be (ui-logic lastMonView).
+const SHOW_SPECIES = 10;
+function renderLastMon() {
+  const box = $("lastMonBox");
+  let v = null;
+  try { v = teamCfgs && keyOf($("oppSet").value) ? lastMonView(readForm()) : null; } catch { v = null; }
+  if (!v) { box.hidden = true; box.innerHTML = ""; return; }
+  const bar = (name, p, title = "") => `<div class="cb-row"${title ? ` title="${title}"` : ""}><div class="cb-name"><div class="cb-fill" style="width:${(100 * p).toFixed(1)}%"></div><span>${name}</span></div><div class="cb-p">${pct(p)}</div></div>`;
+  const halvedKeys = new Map(v.halved.map((h) => [h.key, h.reason]));
+  const row = (g) => bar(g.species + (g.sets.length > 1 ? ` <span class="pm">(${g.sets.map((x) => x.label.replace(/^.* /, "")).join(", ")})</span>` : ""),
+    g.p, g.sets.map((x) => `${x.label} ${pct(x.p, 1)}${halvedKeys.has(x.key) ? ` -- ${halvedKeys.get(x.key)}` : ""}`).join("&#10;"));
+  const cut = v.thirds.length <= SHOW_SPECIES + 2 ? v.thirds.length : SHOW_SPECIES; // no "1 more" toggle
+  const top = v.thirds.slice(0, cut), more = v.thirds.slice(cut);
+  const sub = v.usedEvidence ? `${v.thirds.length} species left; ${v.ruledOut.length} set${v.ruledOut.length === 1 ? "" : "s"} ruled out by who came in.`
+    : v.impossible ? "Who came in does not fit (see the notes): shown without it."
+    : `${v.thirds.length} species possible.`;
+  let html = `<div class="lm-title">Their last Pokémon could be</div><div class="lm-sub">${sub}</div><div class="choice-bars">${top.map(row).join("")}</div>`;
+  if (more.length) html += `<details><summary>${more.length} more</summary><div class="choice-bars">${more.map(row).join("")}</div></details>`;
+  if (v.ruledOut.length) html += `<details><summary>Ruled out (${v.ruledOut.length})</summary><ul class="lm-out">${v.ruledOut.map((r) => `<li><b>${r.label}</b>: ${r.reason}</li>`).join("")}</ul></details>`;
+  if (v.secondSets) {
+    const sp = FRONTIER_POOL[keyOf($("oppSet").value)].species;
+    html += `<div class="lm-sub" style="margin-top:8px">Which ${sp} it is${v.usedEvidence ? " (from who came in)" : ""}: ${v.secondSets.map((x) => `${x.label} ${pct(x.p)}`).join(" · ")}</div>`;
+  }
+  box.innerHTML = html;
+  box.hidden = false;
 }
 
 // ── solving ────────────────────────────────────────────────────────────────
@@ -343,6 +400,8 @@ function init() {
   sideRows($("youSide"), "you"); sideRows($("oppSide"), "opp");
   refreshSaved(); refreshSetList();
   setupCombo("oppSet", "oppSetList"); setupCombo("leadSet", "leadSetList");
+  setupCombo("trainer", "trainerList", { allowEmpty: true, source: () => trainerLabels, valid: (v) => trainerByLabel.has(v.trim()) });
+  refreshTrainerList(); refreshSetList();
 
   $("parseTeam").addEventListener("click", () => useTeam($("teamText").value));
   $("saveTeam").addEventListener("click", () => {
@@ -373,9 +432,10 @@ function init() {
     if (e.target.id === "o-status") syncStatusRows("o");
     if (e.target.id === "oppSet" && e.type === "change") $("oppGender").value = ""; // a new mon
     if (["challenge", "battle"].includes(e.target.id) && e.type === "change") $("brain").value = brainFor(runInputs()) ?? "";
-    if (["challenge", "battle", "brain"].includes(e.target.id) || e.target.name === "oppIndex") brainChanged();
+    if (["challenge", "battle", "brain"].includes(e.target.id) && e.type === "change") refreshTrainerList();
+    if (["challenge", "battle", "brain", "arrivalHow"].includes(e.target.id) || e.target.name === "oppIndex" || (e.target.id === "trainer" && e.type === "change")) brainChanged();
     else if (e.target.id === "bracketOnly" || e.target.name === "level") refreshSetList();
-    if (["oppSet", "challenge", "battle"].includes(e.target.id) || e.target.name === "level") renderOppSet();
+    if (["oppSet", "challenge", "battle", "trainer"].includes(e.target.id) || e.target.name === "level") renderOppSet();
     clearTimeout(refresh.t); refresh.t = setTimeout(refresh, 120);
   });
   $("solveBtn").addEventListener("click", solve);
