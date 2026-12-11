@@ -579,7 +579,7 @@ Medicham 4 (23 thirds -> 11; Breloom / Hariyama / Skarmory out on Fighting
 moves -- Counter counts, power 1 -- the Earthquake users out on 4 vs 3, x1.5
 from the FAINTED Dugtrio's type); Salamence vs Mr. Mime 4 -> Lanturn 4
 (6 out, 3 halved). Voluntary switches (ShouldSwitch) are NOT evidence.
-ENGINE (bef01af): next-in.js arrivalEvidence + explainPick (verdict from
+ENGINE (4bf8ef1): next-in.js arrivalEvidence + explainPick (verdict from
 mostSuitable itself), makeNextIn spec.arrival { you, fainted? },
 ARRIVAL_IMPOSSIBLE. MEASURED (sim/arrival-measure.mjs, results/arrival/, 2000
 drawn late battles x 6 of your mons, 2 seeds agree): lead list 514 -> ~63
@@ -589,14 +589,15 @@ the true 3rd 2.3% -> 4.2%, sets listed 99 -> 35, top species right 10.6% ->
 own set (trainer known) 53% -> 56%. The solve's scores move ~0.01 with the
 evidence (Jaxon case) -- inside the noise; how often the recommendation
 changes NOT measured.
-PAGE (62257ca): trainer box (Tower solver's; engine/trainer-classes.js +
+PAGE (fbfa49c): trainer box (Tower solver's; engine/trainer-classes.js +
 tools/gen-trainer-classes.mjs, regenerated identical) -> set list = trainer's
 sets, IV fixed, next-in trainerId. Facing their 2nd: "It came in" (after
 their 1st fainted / by a switch), "You had out" (default the mon out now),
 "Their last Pokemon could be" (species bars, sets inside; Ruled out (n) with
 reasons; ties on hover; "Which <2nd species> it is" when several sets).
 test-ui-logic 95, test-site-browser 51; mutations 6/6 ui-logic + 1/1 browser.
-NOT pushed (needs the user's OK).
+PUSHED 2026-12-10 (476d2d8, with the October emulator commits, their emu/ paths made
+relative first); live verified headless.
 
 ## Side finding
 
