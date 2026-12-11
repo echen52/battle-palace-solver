@@ -55,6 +55,13 @@ const REPL_POLICY = args.repl ?? "tiebreak", REPL_EXTRA = Number(args["repl-extr
 // happened) as text.
 const ONLY = args.only == null ? null : args.only === "spenser" ? "spenser" : new Set(args.only.split(",").map(Number));
 const TRACE = args.trace ?? null;
+// --arrival-study <jsonl> (2026-12-10): at each of your decisions facing their
+// 2nd mon -- when it came in because their lead FAINTED and their 3rd is
+// unseen -- also solve (a) the same spec again (another seed: how often the
+// pick flips on noise alone) and (b) the spec plus the trainer and the
+// arrival evidence (next-in.js arrivalEvidence), and record all three. The
+// battle still plays the first solve's pick: the study changes nothing.
+const ARRIVAL_STUDY = args["arrival-study"] ?? null;
 // --level 50 (default) / open: Open Level. The opponents' level is your
 // party's highest, at least 60 (GetFrontierEnemyMonLevel, src/battle_tower.c:
 // 3247-3265 -- Spenser's too, via SetFacilityPtrsGetLevel), and high-tier sets
@@ -156,6 +163,17 @@ async function playBattle(i) {
   const B = buildBattle(d, rand);
   const pick = (xs) => { let u = rand() * xs.reduce((a, x) => a + x.p, 0); for (const x of xs) { u -= x.p; if (u <= 0) return x; } return xs[xs.length - 1]; };
   let s = Bt.battleStart(B, 0);
+  // How their 2nd came in (for --arrival-study): { you } = after the lead
+  // fainted, with your mon then out as the replacement pick saw it
+  // (battle.js oppReplacementSlot reads it after your own replacement);
+  // "switch" = by any other way. Set when the 2nd is first seen.
+  let arrival;
+  const checkArrival = () => {
+    if (arrival !== undefined || seen.length < 2) return;
+    if (s.oppBench[seen[0]]?.hpPct > 0) { arrival = "switch"; return; }
+    const eff = L.effectiveCtx({ you: B.team[s.youActive], opp: B.oppTeam[s.oppActive] }, s);
+    arrival = { you: { types: [eff.you.types[0], eff.you.types[1] ?? eff.you.types[0]], ability: eff.you.ability, foresighted: !!s.youForesighted } };
+  };
   const seen = [0];
   const note = () => { if (!seen.includes(s.oppActive)) seen.push(s.oppActive); };
   let result = null, turn = 0, decisions = 0, switches = 0;
@@ -214,6 +232,15 @@ async function playBattle(i) {
     const before = where(s);
     if (T.aliveBench(s).length > 0) {
       const sv = await solve(B, s, specFor(d, n, s, seen), seedOf(SEED, "solve", n, turn));
+      const third = [0, 1, 2].find((k) => !seen.includes(k));
+      if (ARRIVAL_STUDY && typeof d.trainer === "number" && seen.length === 2 && s.oppActive === seen[1] && arrival && arrival !== "switch" && s.oppBench[third]?.hpPct > 0) {
+        const spec = specFor(d, n, s, seen), evSpec = { ...spec, trainerId: d.trainer, arrival };
+        const again = await solve(B, s, spec, seedOf(SEED, "study-again", n, turn), { fresh: true });
+        const ev = await solve(B, s, evSpec, seedOf(SEED, "study-ev", n, turn), { fresh: true });
+        const row = (x) => ({ action: name(x.action), held: x.held, tie: !!x.tie, levers: x.levers.map(([a, v, m]) => [name(a), +v.toFixed(4), +(m ?? 0).toFixed(4)]) });
+        fs.appendFileSync(ARRIVAL_STUDY, JSON.stringify({ n, turn: turn + 1, trainer: d.trainer, keys: d.keys, you: B.team[s.youActive].species,
+          arrivalYou: arrival.you.types.join("/"), where: where(s), base: row(sv), again: row(again), ev: row(ev) }) + "\n");
+      }
       action = sv.action; levers = sv.levers; stopBy = sv.stoppedBy + (sv.tie ? "; tied at the top -> first-turn KO chance" : sv.held ? "; switch not clearly better -> stay" : "") + (sv.perish ? "; perish count 0 -> must switch" : "");
       if (process.env.DUMP_LOW && sv.value < Number(process.env.DUMP_LOW)) fs.appendFileSync(TRACE + ".states", JSON.stringify({ n, turn: turn + 1, spec: specFor(d, n, s, seen), abilities: d.abilities, keys: d.keys, s }) + "\n");
       decisions++;
@@ -221,7 +248,7 @@ async function playBattle(i) {
     }
     const s0 = s;
     const r = pick(Bt.battleTurn(B, s, action));
-    s = r.state; note();
+    s = r.state; note(); checkArrival();
     const leverText = levers ? `  [${levers.map(([a, v, m]) => `${name(a)} ${v.toFixed(3)}${m ? `±${m.toFixed(3)}` : ""}`).join(", ")}; ${stopBy}]` : "";
     const raw = stripMarks(r.label).trim();
     traceRaw(`turn ${turn + 1}: ${before} -> ${name(action)}${leverText}`
@@ -276,7 +303,7 @@ async function playBattle(i) {
       }
       const sF = s;
       const q = pick(Bt.replaceYoursDist(B, s, j));
-      s = q.state; note(); out = q.outcome;
+      s = q.state; note(); checkArrival(); out = q.outcome;
       traceRaw(`    fainted -> send in ${B.team[j].species}${replVals ? ` [${replVals.join(" | ")}]` : ""}; now ${where(s)}\n    ${field(s)}`);
       if (TRACE) shown += `\n\nSolver send-in: ${B.team[j].species}${replVals ? `  [${replVals.join(" | ")}]` : " (the only one left)"}\n` + LOG.replacement(sF, s).join("\n");
     }
