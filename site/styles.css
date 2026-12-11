@@ -28,7 +28,8 @@
 body { font-family: monospace; font-size: 15px; background: var(--bg); color: var(--text); min-height: 100vh; }
 
 .app-header { padding: 18px 20px 0; display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; } /* plain: same background as the page, no band or rule; the Level buttons sit top right */
-.app-header h1 { font-size: 22px; }
+.app-header h1 { font-size: 22px; margin-right: auto; } /* pushes the Level buttons and Reset to the right */
+#resetBtn { padding: 4px 12px; } /* the Level buttons' height */
 
 /* full width, as on the Arena page: the side panels share the room, the
    middle (results table) gets a little more */

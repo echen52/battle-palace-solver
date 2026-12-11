@@ -47,10 +47,10 @@ try {
   page.on("console", (m) => { if (m.type() === "error") errors.push(m.text()); });
   await page.goto(`${base}/site/index.html`);
   ok(errors.length === 0, `loads with no error (${errors.join("; ")})`);
-  // The Level buttons: top right of the header, Level 50 on by default.
-  const segBox = await page.locator(".level-seg").boundingBox(), vw = page.viewportSize().width;
-  ok(await page.isChecked("#level50") && !(await page.isChecked("#level100")) && segBox && vw - (segBox.x + segBox.width) < 40 && segBox.y < 60,
-    `Level 50 / Level 100 buttons top right (right gap ${segBox ? Math.round(vw - segBox.x - segBox.width) : "?"} px, top ${segBox ? Math.round(segBox.y) : "?"} px), Level 50 on`);
+  // The Level buttons, then Reset: top right of the header, Level 50 on by default.
+  const segBox = await page.locator(".level-seg").boundingBox(), rBox = await page.locator("#resetBtn").boundingBox(), vw = page.viewportSize().width;
+  ok(await page.isChecked("#level50") && !(await page.isChecked("#level100")) && segBox && rBox && vw - (rBox.x + rBox.width) < 40 && rBox.x > segBox.x + segBox.width && rBox.x - (segBox.x + segBox.width) < 30 && segBox.y < 60 && rBox.y < 60,
+    `Level 50 / Level 100 buttons then Reset, top right (right gap ${rBox ? Math.round(vw - rBox.x - rBox.width) : "?"} px, top ${segBox ? Math.round(segBox.y) : "?"} px), Level 50 on`);
 
   // Your team, the opponent, the bracket.
   await page.fill("#teamText", TEAM);
@@ -254,6 +254,35 @@ try {
   ok(await page.locator('#savedTeams option[value="test team"]').count() === 1, "the saved team is listed after a reload");
   await page.selectOption("#savedTeams", "test team");
   ok(await page.locator(".mon-card").count() === 3, "picking it loads the team");
+
+  // Reset (user, 2026-12-10): everything back to how the page opens; saved teams stay.
+  {
+    const fresh = async () => ({
+      level50: await page.isChecked("#level50"), challenge: await page.inputValue("#challenge"), battle: await page.inputValue("#battle"),
+      trainer: await page.inputValue("#trainer"), opp1: await page.isChecked("#oppIdx1"), oppSet: await page.inputValue("#oppSet"),
+      oppHp: await page.inputValue("#oppHp"), team: await page.inputValue("#teamText"), cards: await page.locator(".mon-card").count(),
+      lastMon: await page.locator("#lastMonBox").isHidden(), oppCard: await page.locator("#oppCard").isHidden(),
+      weather: await page.inputValue("#weather"), budget: await page.inputValue("#budget"), verdict: (await page.textContent("#verdict")).trim(),
+    });
+    await page.reload(); await page.waitForTimeout(500);
+    const atLoad = await fresh();
+    await page.selectOption("#savedTeams", "test team"); await page.waitForTimeout(300);
+    await page.click("label[for=level100]");
+    await page.selectOption("#challenge", "8"); await page.selectOption("#battle", "1"); await page.waitForTimeout(300);
+    await page.click("#trainer"); await page.keyboard.type("jaxon"); await page.keyboard.press("Enter"); await page.waitForTimeout(300);
+    await page.click('label[for="oppIdx2"]');
+    await page.click("#oppSet"); await page.keyboard.type("medicham 4"); await page.keyboard.press("Enter"); await page.waitForTimeout(300);
+    await page.fill("#oppHp", "40"); await page.selectOption("#weather", { index: 1 }); await page.selectOption("#budget", { index: 0 });
+    await page.click("h1"); await page.waitForTimeout(400);
+    const changed = await fresh();
+    ok(JSON.stringify(changed) !== JSON.stringify(atLoad), "inputs changed before the reset");
+    await page.click("#resetBtn"); await page.waitForTimeout(500);
+    const after = await fresh();
+    ok(JSON.stringify(after) === JSON.stringify(atLoad), `Reset = the page as it opens (${JSON.stringify(after)} vs ${JSON.stringify(atLoad)})`);
+    ok(await page.locator('#savedTeams option[value="test team"]').count() === 1 && await page.inputValue("#savedTeams") === "", "saved teams kept; none selected");
+    await page.selectOption("#savedTeams", "test team"); await page.waitForTimeout(300);
+    ok(await page.locator(".mon-card").count() === 3, "after a reset a saved team loads again");
+  }
   ok(errors.length === 0, `no page error at any point (${errors.join("; ")})`);
 } finally {
   await browser.close();

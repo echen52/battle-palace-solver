@@ -391,6 +391,32 @@ async function solve() {
   }
 }
 
+// ── reset ──────────────────────────────────────────────────────────────────
+// Every input back to how the page opens (its HTML default, else a select's
+// first option), the team and results cleared, any solve stopped. Saved
+// teams are storage, not form: they stay (as on the Tower predictor's Reset).
+function resetAll() {
+  solving?.abort();
+  for (const el of document.querySelectorAll("input, select, textarea")) {
+    if (el.type === "radio" || el.type === "checkbox") el.checked = el.defaultChecked;
+    else if (el.tagName === "SELECT") {
+      const d = [...el.options].findIndex((o) => o.defaultSelected);
+      el.selectedIndex = d >= 0 ? d : 0;
+    } else el.value = el.defaultValue;
+  }
+  for (const c of Object.values(combos)) c.set("");
+  teamCfgs = null; monState = []; active = 0;
+  $("teamError").textContent = "";
+  renderTeam();
+  $("arrivalOut").innerHTML = "";
+  syncStatusRows("o");
+  refreshTrainerList(); brainChanged(); // set lists, Brain / 2nd-mon rows, opponent card
+  $("verdict").textContent = "—"; $("verdict").classList.remove("tie");
+  $("progress").textContent = "";
+  $("optionsTable").querySelector("tbody").innerHTML = "";
+  refresh();
+}
+
 // ── start ──────────────────────────────────────────────────────────────────
 function init() {
   $("challenge").innerHTML = Array.from({ length: 8 }, (_, i) => opt(i + 1, i === 7 ? "8+" : String(i + 1))).join("");
@@ -440,5 +466,6 @@ function init() {
   });
   $("solveBtn").addEventListener("click", solve);
   $("stopBtn").addEventListener("click", () => solving?.abort());
+  $("resetBtn").addEventListener("click", resetAll);
 }
 init();
